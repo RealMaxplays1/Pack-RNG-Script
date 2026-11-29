@@ -1,0 +1,579 @@
+
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local UIS = game:GetService("UserInputService")
+local player = Players.LocalPlayer
+
+-- SETTINGS
+local BANK_INTERVAL = 60
+local MAX_OPEN = 6
+local OPEN_DELAY = 1
+local RETRY_DELAY = 15
+local DEBUG = false
+
+-- REMOTES
+local Events = RS:WaitForChild("GameEvents")
+local Update = Events:WaitForChild("Restock"):WaitForChild("Update")
+local Open = Events:WaitForChild("Cases"):WaitForChild("Open")
+local ClaimBank = Events:WaitForChild("Bank"):WaitForChild("ClaimBank")
+
+-- LIMITED CASES
+local LimitedCases = {
+    "Common Case",
+    "Serpent Case",
+    "Candy Case",
+    "Epic Case",
+    "Polar Case",
+    "Arcade Case",
+    "Legendary Case",
+    "Great Waves Case",
+    "Royal Case",
+    "Mythic Case",
+    "Secret Case",
+    "Godly Case"
+}
+
+local running = false
+local busy = false
+local stocks = {}
+local revisions = {}
+local attempted = {}
+local retryAfter = {}
+local labels = {}
+local allowed = {}
+local lastOpen = -math.huge
+
+for _, name in ipairs(LimitedCases) do
+    allowed[name] = true
+end
+
+-- REMOVE OLD GUI
+local parent = player:WaitForChild("PlayerGui")
+
+if parent:FindFirstChild("LimitedCaseGUI") then
+    parent.LimitedCaseGUI:Destroy()
+end
+
+-- CREATE GUI
+local gui = Instance.new("ScreenGui")
+gui.Name = "LimitedCaseGUI"
+gui.ResetOnSpawn = false
+gui.Parent = parent
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.fromOffset(350, 600)
+frame.Position = UDim2.new(0.5, -175, 0.5, -300)
+frame.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
+frame.Active = true
+frame.Draggable = true
+frame.Parent = gui
+
+Instance.new("UICorner", frame)
+
+-- TITLE
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, 0, 0, 40)
+title.BackgroundTransparency = 1
+title.Text = "Limited Case Opener"
+title.TextColor3 = Color3.new(1, 1, 1)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 19
+title.Parent = frame
+
+-- TOGGLE
+local toggle = Instance.new("TextButton")
+toggle.Size = UDim2.new(1, -24, 0, 40)
+toggle.Position = UDim2.fromOffset(12, 42)
+toggle.BackgroundColor3 = Color3.fromRGB(160, 45, 45)
+toggle.Text = "Auto Open: OFF"
+toggle.TextColor3 = Color3.new(1, 1, 1)
+toggle.Font = Enum.Font.GothamBold
+toggle.TextSize = 16
+toggle.Parent = frame
+
+Instance.new("UICorner", toggle)
+
+-- CASE STATUS
+local status = Instance.new("TextLabel")
+status.Size = UDim2.new(1, -20, 0, 40)
+status.Position = UDim2.fromOffset(10, 85)
+status.BackgroundTransparency = 1
+status.Text = "Waiting for restock..."
+status.TextColor3 = Color3.fromRGB(200, 200, 200)
+status.TextWrapped = true
+status.TextSize = 13
+status.Parent = frame
+
+-- BANK STATUS
+local bankStatus = Instance.new("TextLabel")
+bankStatus.Size = UDim2.new(1, -20, 0, 25)
+bankStatus.Position = UDim2.fromOffset(10, 125)
+bankStatus.BackgroundTransparency = 1
+bankStatus.Text = "Auto Bank: Active"
+bankStatus.TextColor3 = Color3.fromRGB(80, 255, 130)
+bankStatus.Font = Enum.Font.Gotham
+bankStatus.TextSize = 13
+bankStatus.Parent = frame
+
+-- FREE MONEY STATUS
+local freeStatus = Instance.new("TextLabel")
+freeStatus.Size = UDim2.new(1, -20, 0, 25)
+freeStatus.Position = UDim2.fromOffset(10, 150)
+freeStatus.BackgroundTransparency = 1
+freeStatus.Text = "Free Money Case: Standby"
+freeStatus.TextColor3 = Color3.fromRGB(170, 170, 170)
+freeStatus.Font = Enum.Font.Gotham
+freeStatus.TextSize = 13
+freeStatus.Parent = frame
+
+-- CASE AMOUNT SLIDER
+local sliderLabel = Instance.new("TextLabel")
+sliderLabel.Size = UDim2.new(1, -24, 0, 25)
+sliderLabel.Position = UDim2.fromOffset(12, 180)
+sliderLabel.BackgroundTransparency = 1
+sliderLabel.Text = "Cases per opening: " .. MAX_OPEN
+sliderLabel.TextColor3 = Color3.new(1, 1, 1)
+sliderLabel.Font = Enum.Font.GothamBold
+sliderLabel.TextSize = 14
+sliderLabel.Parent = frame
+
+local slider = Instance.new("TextButton")
+slider.Size = UDim2.new(1, -40, 0, 14)
+slider.Position = UDim2.fromOffset(20, 215)
+slider.BackgroundColor3 = Color3.fromRGB(55, 55, 65)
+slider.Text = ""
+slider.AutoButtonColor = false
+slider.Parent = frame
+
+Instance.new("UICorner", slider)
+
+-- SLIDER FILL
+local fill = Instance.new("Frame")
+fill.Size = UDim2.fromScale((MAX_OPEN - 1) / 49, 1)
+fill.BackgroundColor3 = Color3.fromRGB(40, 160, 85)
+fill.BorderSizePixel = 0
+fill.Parent = slider
+
+Instance.new("UICorner", fill)
+
+-- SLIDER KNOB
+local knob = Instance.new("Frame")
+knob.Size = UDim2.fromOffset(20, 20)
+knob.AnchorPoint = Vector2.new(0.5, 0.5)
+knob.Position = UDim2.fromScale((MAX_OPEN - 1) / 49, 0.5)
+knob.BackgroundColor3 = Color3.new(1, 1, 1)
+knob.BorderSizePixel = 0
+knob.Parent = slider
+
+Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
+local draggingSlider = false
+
+local function updateSlider(x)
+    local percent = math.clamp(
+        (x - slider.AbsolutePosition.X)
+        / slider.AbsoluteSize.X,
+        0,
+        1
+    )
+
+    MAX_OPEN = math.round(1 + percent * 49)
+
+    local position = (MAX_OPEN - 1) / 49
+
+    fill.Size = UDim2.fromScale(position, 1)
+    knob.Position = UDim2.fromScale(position, 0.5)
+
+    sliderLabel.Text = "Cases per opening: " .. MAX_OPEN
+end
+
+slider.MouseButton1Down:Connect(function()
+    draggingSlider = true
+    frame.Draggable = false
+
+    updateSlider(UIS:GetMouseLocation().X)
+end)
+
+local moveConnection = UIS.InputChanged:Connect(function(input)
+    if draggingSlider
+        and input.UserInputType == Enum.UserInputType.MouseMovement then
+
+        updateSlider(input.Position.X)
+    end
+end)
+
+local endConnection = UIS.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        draggingSlider = false
+        frame.Draggable = true
+    end
+end)
+
+-- SLIDER MINIMUM LABEL
+local minLabel = Instance.new("TextLabel")
+minLabel.Size = UDim2.fromOffset(30, 18)
+minLabel.Position = UDim2.fromOffset(12, 230)
+minLabel.BackgroundTransparency = 1
+minLabel.Text = "1"
+minLabel.TextColor3 = Color3.fromRGB(170, 170, 170)
+minLabel.TextSize = 12
+minLabel.Parent = frame
+
+-- SLIDER MAXIMUM LABEL
+local maxLabel = Instance.new("TextLabel")
+maxLabel.Size = UDim2.fromOffset(30, 18)
+maxLabel.Position = UDim2.new(1, -42, 0, 230)
+maxLabel.BackgroundTransparency = 1
+maxLabel.Text = "50"
+maxLabel.TextColor3 = Color3.fromRGB(170, 170, 170)
+maxLabel.TextSize = 12
+maxLabel.Parent = frame
+
+-- CASE LIST
+local list = Instance.new("ScrollingFrame")
+list.Size = UDim2.new(1, -24, 1, -265)
+list.Position = UDim2.fromOffset(12, 255)
+list.BackgroundTransparency = 1
+list.ScrollBarThickness = 4
+list.CanvasSize = UDim2.fromOffset(0, 0)
+list.AutomaticCanvasSize = Enum.AutomaticSize.Y
+list.Parent = frame
+
+local layout = Instance.new("UIListLayout", list)
+layout.Padding = UDim.new(0, 4)
+
+for _, name in ipairs(LimitedCases) do
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1, -6, 0, 24)
+    label.BackgroundColor3 = Color3.fromRGB(38, 38, 45)
+    label.Text = name .. " | Unknown"
+    label.TextColor3 = Color3.fromRGB(170, 170, 170)
+    label.Font = Enum.Font.Gotham
+    label.TextSize = 13
+    label.Parent = list
+
+    Instance.new("UICorner", label)
+    labels[name] = label
+end
+
+-- UPDATE STOCK LABEL
+local function updateLabel(name)
+    local stock = stocks[name]
+    local label = labels[name]
+
+    if not label then
+        return
+    end
+
+    if stock == nil then
+        label.Text = name .. " | Unknown"
+        label.TextColor3 = Color3.fromRGB(170, 170, 170)
+
+    elseif stock > 0 then
+        label.Text = name .. " | Stock: " .. stock
+        label.TextColor3 = Color3.fromRGB(80, 255, 130)
+
+    else
+        label.Text = name .. " | Sold Out"
+        label.TextColor3 = Color3.fromRGB(255, 90, 90)
+    end
+end
+
+-- CHECK IF ALL LIMITED CASES ARE SOLD OUT
+local function allSoldOut()
+    for _, name in ipairs(LimitedCases) do
+        if stocks[name] == nil or stocks[name] > 0 then
+            return false
+        end
+    end
+
+    return true
+end
+
+-- REGISTER STOCK
+local function setStock(name, stock, fullRestock)
+    if not allowed[name] then
+        return
+    end
+
+    stock = tonumber(stock)
+
+    if not stock then
+        return
+    end
+
+    stock = math.max(0, math.floor(stock))
+
+    if stocks[name] == stock and not fullRestock then
+        return
+    end
+
+    stocks[name] = stock
+    revisions[name] = (revisions[name] or 0) + 1
+    retryAfter[name] = nil
+    attempted[name] = nil
+
+    updateLabel(name)
+
+    if DEBUG then
+        print("[STOCK]", name, stock)
+    end
+end
+
+-- RESTOCK LISTENER
+local connection
+
+connection = Update.OnClientEvent:Connect(function(data, eventType)
+    if not gui.Parent or type(data) ~= "table" then
+        return
+    end
+
+    -- INDIVIDUAL STOCK UPDATE
+    if data.Case and data.Stock ~= nil then
+        setStock(data.Case, data.Stock, false)
+
+    -- FULL SHOP RESTOCK
+    else
+        local detected = 0
+
+        for name, stock in pairs(data) do
+            if allowed[name] then
+                setStock(name, stock, true)
+                detected = detected + 1
+            end
+        end
+
+        if detected > 0 then
+            status.Text = "Restock detected!"
+
+            if DEBUG then
+                print("[RESTOCK]", detected, "case types")
+            end
+        end
+    end
+
+    if not allSoldOut() then
+        freeStatus.Text = "Free Money Case: Standby"
+        freeStatus.TextColor3 = Color3.fromRGB(170, 170, 170)
+    end
+end)
+
+-- OPEN CASE FUNCTION
+local function openCase(name, amount)
+    lastOpen = os.clock()
+
+    local success, items, extra, reason = pcall(function()
+        return Open:InvokeServer(
+            name,
+            amount,
+            false
+        )
+    end)
+
+    if DEBUG then
+        print("[OPEN]", name)
+        print("[AMOUNT]", amount)
+        print("[SUCCESS]", success)
+        print("[REASON]", reason)
+    end
+
+    if not success then
+        return false, tostring(items)
+    end
+
+    if type(items) == "table" and #items > 0 then
+        return true, #items
+    end
+
+    return false, reason or "No items returned"
+end
+
+-- PROCESS AVAILABLE CASES
+local function processCases()
+    if not running or busy or not gui.Parent then
+        return
+    end
+
+    if os.clock() - lastOpen < OPEN_DELAY then
+        return
+    end
+
+    busy = true
+
+    -- PRIORITIZE LIMITED CASES
+    for _, name in ipairs(LimitedCases) do
+        if not running or not gui.Parent then
+            break
+        end
+
+        local stock = stocks[name]
+        local revision = revisions[name]
+
+        local canRetry = not retryAfter[name]
+            or os.clock() >= retryAfter[name]
+
+        if stock and stock > 0
+            and attempted[name] ~= revision
+            and canRetry then
+
+            -- USE SLIDER AMOUNT WITHOUT EXCEEDING KNOWN STOCK
+            local amount = math.min(stock, MAX_OPEN)
+
+            attempted[name] = revision
+
+            freeStatus.Text = "Free Money Case: Standby"
+            freeStatus.TextColor3 = Color3.fromRGB(170, 170, 170)
+
+            status.Text = "Opening " .. amount .. "x " .. name
+
+            local success, result = openCase(name, amount)
+
+            if gui.Parent then
+                if success then
+                    status.Text = "Opened " .. result .. "x " .. name
+
+                    -- RETRY IF NO NEW STOCK UPDATE ARRIVES
+                    if revisions[name] == revision then
+                        attempted[name] = nil
+                        retryAfter[name] = os.clock() + 5
+                    end
+
+                else
+                    -- DO NOT PERMANENTLY SKIP FAILED CASES
+                    if revisions[name] == revision then
+                        attempted[name] = nil
+                        retryAfter[name] = os.clock() + RETRY_DELAY
+                    end
+
+                    status.Text = name .. ": " .. tostring(result)
+                end
+            end
+
+            busy = false
+            return
+        end
+    end
+
+    -- FREE MONEY CASE FALLBACK
+    if running and gui.Parent and allSoldOut() then
+
+        freeStatus.Text = "Free Money Case: Active"
+        freeStatus.TextColor3 = Color3.fromRGB(80, 255, 130)
+
+        local canOpenFree = not retryAfter["Free Money Case"]
+            or os.clock() >= retryAfter["Free Money Case"]
+
+        if canOpenFree then
+            status.Text = "Opening " .. MAX_OPEN .. "x Free Money Case"
+
+            local success, result = openCase(
+                "Free Money Case",
+                MAX_OPEN
+            )
+
+            if gui.Parent then
+                if success then
+                    status.Text = "Opened " .. result .. "x Free Money Case"
+                else
+                    status.Text = "Free Money Case: " .. tostring(result)
+
+                    retryAfter["Free Money Case"] =
+                        os.clock() + RETRY_DELAY
+                end
+            end
+        end
+
+    elseif running and gui.Parent then
+
+        freeStatus.Text = "Free Money Case: Standby"
+        freeStatus.TextColor3 = Color3.fromRGB(170, 170, 170)
+
+        local waitingForRetry = false
+
+        for _, name in ipairs(LimitedCases) do
+            if stocks[name] and stocks[name] > 0 then
+                waitingForRetry = true
+                break
+            end
+        end
+
+        status.Text = waitingForRetry
+            and "Waiting for retry cooldown..."
+            or "Waiting for available cases..."
+    end
+
+    busy = false
+end
+
+-- TOGGLE AUTO OPEN
+toggle.MouseButton1Click:Connect(function()
+    running = not running
+
+    toggle.Text = running
+        and "Auto Open: ON"
+        or "Auto Open: OFF"
+
+    toggle.BackgroundColor3 = running
+        and Color3.fromRGB(40, 160, 85)
+        or Color3.fromRGB(160, 45, 45)
+
+    status.Text = running
+        and "Monitoring Limited Cases..."
+        or "Auto Open disabled"
+
+    if not running then
+        freeStatus.Text = "Free Money Case: Disabled"
+        freeStatus.TextColor3 = Color3.fromRGB(170, 170, 170)
+    end
+end)
+
+-- OPENING LOOP: EVERY 1 SECOND
+task.spawn(function()
+    while gui.Parent do
+        if running then
+            processCases()
+        end
+
+        task.wait(OPEN_DELAY)
+    end
+end)
+
+-- AUTOMATIC BANK CLAIM
+-- ALWAYS ENABLED
+task.spawn(function()
+    while gui.Parent do
+
+        local success, err = pcall(function()
+            ClaimBank:FireServer()
+        end)
+
+        if gui.Parent then
+            if success then
+                bankStatus.Text = "Auto Bank: Claim requested"
+            else
+                bankStatus.Text = "Auto Bank: Failed"
+                warn("[BANK]", err)
+            end
+        end
+
+        task.wait(BANK_INTERVAL)
+    end
+end)
+
+-- CLEANUP
+gui.Destroying:Connect(function()
+    running = false
+
+    if connection then
+        connection:Disconnect()
+    end
+
+    moveConnection:Disconnect()
+    endConnection:Disconnect()
+end)
+
+print("[Limited Cases] Script loaded")
+print("[Limited Cases] Opening interval: 1 second")
+print("[Limited Cases] Amount slider: 1-50")
+print("[Limited Cases] Auto Bank enabled")
+print("[Limited Cases] Free Money fallback enabled")
