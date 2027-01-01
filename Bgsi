@@ -586,7 +586,12 @@ do
     local hideActive = false
     local tracked = {}
     local matchedRoots = {}
+    local cloneRoots = {}
+    local standRoots = {}
+    local pendingClones = {}
+    local loggedPaths = {}
     local listeners = {}
+    local hideGeneration = 0
     local rootNames = {
         hatch=true, hatching=true, hatched=true, hatchui=true, hatchgui=true,
         hatchanimation=true, hatchanimations=true, hatchscreen=true,
@@ -628,13 +633,106 @@ do
             or object:IsA("Model") or object:IsA("BasePart")
     end
 
+    -- The diagnostic confirms that the hatching panel is 2D, but the
+    -- actual animated eggs are fresh models in Workspace.Rendered.Generic.
+    -- The real egg stand can share exactly the same instance name.
+    local function baseEggName(name)
+        name = cleanName(name)
+        local variants = {"golden", "shiny", "rainbow", "mythic", "xl"}
+        for _, suffix in ipairs(variants) do
+            name = name:gsub("%s+" .. suffix .. "$", "")
+            name = name:gsub("^" .. suffix .. "%s+", "")
+        end
+        if name:match("egg$") then return name end
+    end
+
+    local function genericEggRoot(object)
+        local current = object
+        while current and current ~= workspace do
+            local folder = current.Parent
+            if folder and folder.Name == "Generic" and folder.Parent
+                and folder.Parent.Name == "Rendered" and folder.Parent.Parent == workspace then
+                if (current:IsA("Model") or current:IsA("BasePart"))
+                    and baseEggName(current.Name) then
+                    return current
+                end
+                return nil
+            end
+            current = folder
+        end
+    end
+
+    local function getHatchingFrame()
+        local screen = parent:FindFirstChild("ScreenGui")
+        local frame = screen and screen:FindFirstChild("Hatching")
+        if frame and frame:IsA("GuiObject") then return frame end
+    end
+
+    local function hatchingActive()
+        local frame = getHatchingFrame()
+        return frame and isVisibleGui(frame)
+    end
+
+    local function isAtStand(root, pos)
+        local name = baseEggName(root.Name)
+        local function near(record)
+            if baseEggName(record.name) ~= name or not record.pos then return false end
+            local dx, dz = pos.X - record.pos.X, pos.Z - record.pos.Z
+            -- The decorative stand pivot is a little above its Chunker anchor.
+            return dx*dx + dz*dz <= 36 and math.abs(pos.Y - record.pos.Y) <= 7
+        end
+        for _, record in pairs(eggByKey) do
+            if near(record) then return true end
+        end
+        for _, record in ipairs(savedEggs) do
+            if near(record) then return true end
+        end
+        return false
+    end
+
+    local function classifyClone(root, existing)
+        if cloneRoots[root] then return true end
+        if standRoots[root] then return false end
+
+        local active = hatchingActive()
+        -- A pre-existing egg when no hatch is running is a world stand.
+        -- Never hide it even if the player subsequently hatches here.
+        if existing and not active then
+            standRoots[root] = true
+            return false
+        end
+        if not active then return false end
+
+        local pos = eggPosition(root)
+        if not pos or isAtStand(root, pos) then return false end
+
+        local camera = workspace.CurrentCamera
+        local character = player.Character
+        local body = character and character:FindFirstChild("HumanoidRootPart")
+        local close = (camera and (camera.CFrame.Position - pos).Magnitude <= 100)
+            or (body and (body.Position - pos).Magnitude <= 100)
+        if not close then return false end
+
+        -- Match the active egg label (the HUD can be invisible while
+        -- hatching). The selected target is a fallback for auto hatching.
+        local base = baseEggName(root.Name)
+        local label = getEggViewer()
+        local shown = label and baseEggName(label.Text)
+        local selected = selectedEggName and baseEggName(selectedEggName)
+        if shown and base ~= shown and base ~= selected then return false end
+        if not shown and selected and base ~= selected then return false end
+
+        cloneRoots[root] = true
+        return true
+    end
+
     local function hatchRoot(object)
         local current = object
         local candidate
         while current and current ~= workspace and current ~= parent do
             local name = normalized(current.Name)
             if isProtected(name) then return nil end
-            if isRoot(current, name) then candidate = current end
+            if cloneRoots[current] or isRoot(current, name) then candidate = current end
             current = current.Parent
         end
         return candidate
@@ -711,20 +809,26 @@ do
         end
     end
 
-    local function inspect(object)
+    local function inspect(object, existing)
         if not hideActive or not gui.Parent then return end
+        local eggRoot = genericEggRoot(object)
+        if eggRoot then classifyClone(eggRoot, existing) end
         local root = hatchRoot(object)
         if not root then return end
         if not matchedRoots[root] then
             matchedRoots[root] = true
-            print("[CoordinateCycler] Hiding hatch visual: " .. root:GetFullName())
-            if root == object then
-                concealObject(root)
-                for _, child in ipairs(root:GetDescendants()) do
-                    if hatchRoot(child) then concealObject(child) end
-                end
-                return
+            local path = root:GetFullName()
+            if not loggedPaths[path] then
+                loggedPaths[path] = true
+                print("[CoordinateCycler] Hiding hatch visual: " .. path)
             end
+            -- A descendant can be the first event for a newly cloned model.
+            -- Hide the entire model then, not just the first reported part.
+            concealObject(root)
+            for _, child in ipairs(root:GetDescendants()) do
+                if hatchRoot(child) then concealObject(child) end
+            end
+            return
         end
         concealObject(object)
     end
@@ -738,29 +842,64 @@ do
 
     local function stopHiding()
         hideActive = false
+        hideGeneration = hideGeneration + 1
         for _, connection in ipairs(listeners) do connection:Disconnect() end
         listeners = {}
         for object, props in pairs(tracked) do restoreObject(object, props) end
         tracked = {}
         matchedRoots = {}
+        cloneRoots = {}
+        standRoots = {}
+        pendingClones = {}
+        loggedPaths = {}
     end
 
     local function startHiding()
         hideActive = true
+        hideGeneration = hideGeneration + 1
+        local generation = hideGeneration
         local function onAdded(object)
-            if hideActive then pcall(inspect, object) end
+            if not hideActive then return end
+            pcall(inspect, object, false)
+            local root = genericEggRoot(object)
+            if root and not cloneRoots[root] and not standRoots[root]
+                and not pendingClones[root] then
+                pendingClones[root] = true
+                -- Some models receive their final pivot just after parenting.
+                task.delay(0.05, function()
+                    if not hideActive or generation ~= hideGeneration then return end
+                    pendingClones[root] = nil
+                    if root.Parent then pcall(inspect, root, false) end
+                end)
+            end
+        end
+        local function inspectExisting(object)
+            pcall(inspect, object, true)
         end
         table.insert(listeners, parent.DescendantAdded:Connect(onAdded))
         table.insert(listeners, workspace.DescendantAdded:Connect(onAdded))
+        local frame = getHatchingFrame()
+        if frame then
+            table.insert(listeners, frame:GetPropertyChangedSignal("Visible"):Connect(function()
+                if not hideActive or not hatchingActive() then return end
+                local rendered = workspace:FindFirstChild("Rendered")
+                local generic = rendered and rendered:FindFirstChild("Generic")
+                if generic then
+                    for _, root in ipairs(generic:GetChildren()) do
+                        if genericEggRoot(root) then pcall(inspect, root, false) end
+                    end
+                end
+            end))
+        end
         -- Also catch existing HUD/visual containers and camera effects.
-        for _, object in ipairs(parent:GetDescendants()) do onAdded(object) end
+        for _, object in ipairs(parent:GetDescendants()) do inspectExisting(object) end
         for _, top in ipairs(workspace:GetChildren()) do
             local name = normalized(top.Name)
             if not isProtected(name) then
                 if rootNames[name] or top == workspace.CurrentCamera
                     or name == "rendered" or name == "effects" or name == "vfx" then
-                    onAdded(top)
-                    for _, object in ipairs(top:GetDescendants()) do onAdded(object) end
+                    inspectExisting(top)
+                    for _, object in ipairs(top:GetDescendants()) do inspectExisting(object) end
                 end
             end
         end
@@ -794,6 +933,12 @@ do
                 end
                 for root in pairs(matchedRoots) do
                     if not root.Parent then matchedRoots[root] = nil end
+                end
+                for root in pairs(cloneRoots) do
+                    if not root.Parent then cloneRoots[root] = nil end
+                end
+                for root in pairs(standRoots) do
+                    if not root.Parent then standRoots[root] = nil end
                 end
             end
             task.wait(2)
