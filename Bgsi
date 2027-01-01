@@ -191,32 +191,103 @@ local selectedKey = nil
 local selectedEggName = nil
 local lastListSignature = nil
 
-local function getChunker()
-    local rendered = workspace:FindFirstChild("Rendered")
-    return rendered and rendered:FindFirstChild("Chunker")
+-- Last known locations: only entries explicitly marked Unlocked=true
+-- in the user's previous diagnostic. Saved locations require a matching
+-- visible hatch HUD before any E inputs are sent.
+local savedEggs = {
+    {name="2027 Egg", pos=Vector3.new(81.88, 8.00, -11.33)},
+    {name="Atlantis Egg", pos=Vector3.new(-78.44, 10.12, 25.94)},
+    {name="Classic Egg", pos=Vector3.new(-89.38, 10.12, 30.59)},
+    {name="Common Egg", pos=Vector3.new(-80.87, 7.13, 5.96)},
+    {name="Common Egg", pos=Vector3.new(-10.26, 6.64, -79.81)},
+    {name="Cyber Egg", pos=Vector3.new(-92.27, 7.13, -66.69)},
+    {name="Iceshard Egg", pos=Vector3.new(-10.26, 6.64, -57.81)},
+    {name="Iceshard Egg", pos=Vector3.new(-119.07, 7.13, 14.00)},
+    {name="Icy Egg", pos=Vector3.new(-54.23, 10.12, 0.98)},
+    {name="Inferno Egg", pos=Vector3.new(61.62, -42.29, -36.44)},
+    {name="Infinity Egg", pos=Vector3.new(-105.45, 5.62, -27.04)},
+    {name="Lava Egg", pos=Vector3.new(-68.98, 10.12, 19.37)},
+    {name="Mining Egg", pos=Vector3.new(-121.75, 7.13, -68.12)},
+    {name="Neon Egg", pos=Vector3.new(-81.31, 7.13, -60.43)},
+    {name="Spotted Egg", pos=Vector3.new(-10.26, 6.64, -68.81)},
+    {name="Spotted Egg", pos=Vector3.new(-91.78, 7.13, 12.32)},
+    {name="Vine Egg", pos=Vector3.new(-60.72, 10.12, 11.05)},
+}
+
+local function cleanName(name)
+    return string.lower((tostring(name):gsub("<[^>]->", ""):match("^%s*(.-)%s*$") or ""))
+end
+
+local function isVisibleGui(object)
+    local current = object
+    while current and current ~= parent do
+        if current:IsA("GuiObject") and not current.Visible then return false end
+        if current:IsA("LayerCollector") and not current.Enabled then return false end
+        current = current.Parent
+    end
+    return true
+end
+
+local function getEggViewer()
+    local screen = parent:FindFirstChild("ScreenGui")
+    local hud = screen and screen:FindFirstChild("HUD")
+    local viewer = hud and hud:FindFirstChild("LootPoolViewer")
+    viewer = viewer or parent:FindFirstChild("LootPoolViewer", true)
+    local label = viewer and viewer:FindFirstChild("Label")
+    if label and (label:IsA("TextLabel") or label:IsA("TextButton")) then
+        return label
+    end
+end
+
+local function inChunker(object)
+    local current = object and object.Parent
+    local hasChunker = false
+    while current and current ~= workspace do
+        local name = string.lower(current.Name)
+        if name == "chunker" then hasChunker = true end
+        if name == "rendered" and hasChunker then return true end
+        current = current.Parent
+    end
+    return false
+end
+
+local function unlockedState(object)
+    local value
+    for name, attr in pairs(object:GetAttributes()) do
+        if string.lower(name) == "unlocked" then value = attr break end
+    end
+    if value == nil then
+        for _, child in ipairs(object:GetChildren()) do
+            if string.lower(child.Name) == "unlocked" and child:IsA("ValueBase") then
+                value = child.Value
+                break
+            end
+        end
+    end
+    if value == true or value == 1 or cleanName(value) == "true" or value == "1" then return true end
+    if value == false or value == 0 or value == "0" or cleanName(value) == "false" then return false end
+    return nil
+end
+
+local function isEggObject(object)
+    return object and (object:IsA("Model") or object:IsA("BasePart"))
+        and cleanName(object.Name):match("egg$") ~= nil
 end
 
 local function isUnlockedEgg(object)
-    if not object or not (object:IsA("Model") or object:IsA("BasePart")) then
-        return false
-    end
-    if not string.lower(object.Name):match("egg$") then return false end
-
-    local value = object:GetAttribute("Unlocked")
-    if value == nil then
-        local flag = object:FindFirstChild("Unlocked")
-        if flag and (flag:IsA("BoolValue") or flag:IsA("StringValue")) then
-            value = flag.Value
-        end
-    end
-    return value == true or value == "true"
+    return isEggObject(object) and unlockedState(object) == true
 end
 
 local function eggPosition(object)
+    if not object then return nil end
     if object:IsA("BasePart") then return object.Position end
     if object:IsA("Model") and object:FindFirstChildWhichIsA("BasePart", true) then
         return object:GetPivot().Position
     end
+end
+
+local function eggKey(name, pos)
+    return name .. string.format("@%.0f,%.0f,%.0f", pos.X, pos.Y, pos.Z)
 end
 
 local function updateSelectedEgg()
@@ -234,26 +305,91 @@ local function updateSelectedEgg()
 end
 
 local function refreshEggs()
-    local folder = getChunker()
     local records = {}
     local counts = {}
     local newMap = {}
-    if folder then
-        for _, object in ipairs(folder:GetChildren()) do
-            if isUnlockedEgg(object) then
-                local pos = eggPosition(object)
-                if pos then
-                    local key = object.Name .. string.format("@%.0f,%.0f,%.0f", pos.X, pos.Y, pos.Z)
-                    if not newMap[key] then
-                        local record = {key=key, name=object.Name, object=object, pos=pos}
-                        newMap[key] = record
-                        table.insert(records, record)
-                        counts[record.name] = (counts[record.name] or 0) + 1
+    local hidden = {}
+    local liveCount, savedCount = 0, 0
+
+    -- Seed from the previous verified report so temporary streaming or
+    -- a different runtime hierarchy cannot leave the whole menu empty.
+    for _, saved in ipairs(savedEggs) do
+        local key = eggKey(saved.name, saved.pos)
+        newMap[key] = {key=key, name=saved.name, pos=saved.pos, source="saved"}
+    end
+
+    local function matchingKey(name, pos)
+        local bestKey, bestDistance = nil, 6
+        for key, record in pairs(newMap) do
+            if cleanName(record.name) == cleanName(name) then
+                local distance = (record.pos - pos).Magnitude
+                if distance < bestDistance then
+                    bestKey, bestDistance = key, distance
+                end
+            end
+        end
+        return bestKey or eggKey(name, pos)
+    end
+
+    -- Traverse every loaded Rendered subtree, not just the first matching
+    -- folder or direct child. This mirrors the successful diagnostic.
+    for _, rendered in ipairs(workspace:GetChildren()) do
+        if string.lower(rendered.Name) == "rendered" then
+            for _, object in ipairs(rendered:GetDescendants()) do
+                if isEggObject(object) and inChunker(object) then
+                    local state = unlockedState(object)
+                    if state ~= nil then
+                        local pos = eggPosition(object)
+                        if pos then
+                            local key = matchingKey(object.Name, pos)
+                            if state then
+                                hidden[key] = nil
+                                newMap[key] = {
+                                    key=key, name=object.Name, pos=pos,
+                                    object=object, source="live"
+                                }
+                            elseif not (newMap[key] and newMap[key].source == "live") then
+                                hidden[key] = true
+                            end
+                        end
                     end
                 end
             end
         end
     end
+
+    for key in pairs(hidden) do newMap[key] = nil end
+
+    -- If the custom hatch UI is already visible at an egg not identified
+    -- by the object scan, offer the current position as a nearby target.
+    local label = getEggViewer()
+    local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+    if label and root and isVisibleGui(label) then
+        local name = tostring(label.Text):gsub("<[^>]->", ""):match("^%s*(.-)%s*$")
+        if name and cleanName(name):match("egg$") then
+            local nearest, nearestDistance = nil, 12
+            for _, record in pairs(newMap) do
+                if cleanName(record.name) == cleanName(name) then
+                    local distance = (record.pos - root.Position).Magnitude
+                    if distance < nearestDistance then
+                        nearest, nearestDistance = record, distance
+                    end
+                end
+            end
+            if not nearest then
+                local key = name .. "@nearby"
+                newMap[key] = {key=key, name=name, pos=root.Position, source="nearby"}
+            end
+        end
+    end
+
+    for _, record in pairs(newMap) do
+        table.insert(records, record)
+        counts[record.name] = (counts[record.name] or 0) + 1
+        if record.source == "saved" then savedCount = savedCount + 1
+        else liveCount = liveCount + 1 end
+    end
+
     table.sort(records, function(a,b)
         if a.name ~= b.name then return a.name < b.name end
         return a.key < b.key
@@ -265,10 +401,15 @@ local function refreshEggs()
         if counts[record.name] > 1 then
             record.label = string.format("%s (%.0f, %.0f)", record.name, record.pos.X, record.pos.Z)
         end
-        table.insert(signature, record.key)
+        if record.source == "saved" then
+            record.label = record.label .. " [saved]"
+        elseif record.source == "nearby" then
+            record.label = record.label .. " [nearby]"
+        end
+        table.insert(signature, record.key .. ":" .. record.source)
     end
     eggByKey = newMap
-    refreshEggsButton.Text = "REFRESH EGGS (" .. #records .. ")"
+    refreshEggsButton.Text = string.format("REFRESH (%d live / %d saved)", liveCount, savedCount)
     local fingerprint = table.concat(signature, "|")
     if fingerprint ~= lastListSignature then
         lastListSignature = fingerprint
@@ -294,7 +435,6 @@ local function refreshEggs()
                 if selectedKey ~= key then
                     selectedKey = key
                     selectedEggName = record.name
-                    -- Cancel any current hatch loop before selecting another egg.
                     modeVersion = modeVersion + 1
                 end
                 updateSelectedEgg()
@@ -310,7 +450,7 @@ local function refreshEggs()
             emptyLabel.TextColor3 = Color3.new(1,1,1)
             emptyLabel.TextSize = 12
             emptyLabel.TextWrapped = true
-            emptyLabel.Text = "No unlocked eggs loaded. Visit an egg area and refresh."
+            emptyLabel.Text = "No eligible eggs found."
         end
         eggList.CanvasSize = UDim2.fromOffset(0, math.max(60, #records * 33 + 8))
         eggList.CanvasPosition = Vector2.zero
@@ -509,38 +649,20 @@ local function getEggDelay()
     return math.max(0.1, tonumber(eggDelayBox.Text) or 0.1)
 end
 
-local function isVisibleGui(object)
-    local current = object
-    while current and current ~= parent do
-        if current:IsA("GuiObject") and not current.Visible then return false end
-        if current:IsA("LayerCollector") and not current.Enabled then return false end
-        current = current.Parent
-    end
-    return true
-end
-
-local function cleanName(name)
-    return string.lower((tostring(name):gsub("<[^>]->", ""):match("^%s*(.-)%s*$") or ""))
-end
-
-local function eggViewerReady(name)
-    -- This exact HUD path was found in the user's diagnostic.
-    local screen = parent:FindFirstChild("ScreenGui")
-    local hud = screen and screen:FindFirstChild("HUD")
-    local viewer = hud and hud:FindFirstChild("LootPoolViewer")
-    local label = viewer and viewer:FindFirstChild("Label")
-    if not label or not (label:IsA("TextLabel") or label:IsA("TextButton")) then
-        return true -- No known viewer; rely on proximity to the unlocked egg.
-    end
+local function eggViewerReady(name, requireViewer)
+    local label = getEggViewer()
+    if not label then return not requireViewer end
     return isVisibleGui(label) and cleanName(label.Text) == cleanName(name)
 end
 
 local function liveEggRecord()
     local record = selectedKey and eggByKey[selectedKey]
-    local folder = getChunker()
-    if not record or not folder or record.object.Parent ~= folder
-        or not isUnlockedEgg(record.object) then
-        return nil
+    if not record then return nil end
+    if record.source == "live" then
+        if not record.object or not inChunker(record.object)
+            or not isUnlockedEgg(record.object) then
+            return nil
+        end
     end
     return record
 end
@@ -583,7 +705,7 @@ local function runEggMode(version)
     end
 
     local root = getRoot()
-    local pos = eggPosition(record.object)
+    local pos = record.object and eggPosition(record.object) or record.pos
     if not root or not pos then
         status.Text = "Waiting for character/egg..."
         waitInterruptible(0.3, version)
@@ -596,7 +718,7 @@ local function runEggMode(version)
         return
     end
 
-    local target = pos + Vector3.new(0, 3, 0)
+    local target = record.source == "nearby" and pos or pos + Vector3.new(0, 3, 0)
     local distance = (root.Position - target).Magnitude
     local needTeleport = lastEggVersion ~= version or root ~= lastEggRoot or distance > 8
 
@@ -616,7 +738,7 @@ local function runEggMode(version)
     end
 
     -- Do not press E if the HUD is displaying a different egg.
-    if not eggViewerReady(record.name) then
+    if not eggViewerReady(record.name, record.source ~= "live") then
         status.Text = "Waiting for " .. record.name .. " hatch UI..."
         waitInterruptible(0.2, version)
         return
