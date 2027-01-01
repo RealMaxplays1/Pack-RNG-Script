@@ -52,6 +52,37 @@ gui.ResetOnSpawn = false
 gui.DisplayOrder = 999
 gui.Parent = parent
 
+-- Always-on background bubble blowing. Stops when this GUI is destroyed.
+task.spawn(function()
+    local replicatedStorage = game:GetService("ReplicatedStorage")
+    local remote
+    local path = {"Shared", "Framework", "Network", "Remote", "RemoteEvent"}
+
+    local function findBubbleRemote()
+        local object = replicatedStorage
+        for _, name in ipairs(path) do
+            object = object:FindFirstChild(name)
+            if not object then return nil end
+        end
+        return object:IsA("RemoteEvent") and object or nil
+    end
+
+    while gui.Parent do
+        if not remote or not remote:IsDescendantOf(replicatedStorage) then
+            remote = findBubbleRemote()
+        end
+
+        if remote and gui.Parent then
+            local ok = pcall(function()
+                remote:FireServer("BlowBubble")
+            end)
+            if not ok then remote = nil end
+        end
+
+        task.wait(0.1)
+    end
+end)
+
 -- Built-in anti-AFK: active even when all farming modes are off.
 -- Disconnect with the GUI to avoid duplicate listeners on re-execution.
 local antiAfkConnection = player.Idled:Connect(function()
