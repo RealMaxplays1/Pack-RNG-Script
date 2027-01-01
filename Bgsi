@@ -149,6 +149,12 @@ local eggsHeader = create("TextButton", "AUTO EGGS [+]", 85, 35, headerColor)
 local selectedLabel = create("TextLabel", "Select an unlocked egg", 125, 26, gray)
 selectedLabel.TextSize = 12
 
+local searchBox = create("TextBox", "", 155, 28, dark)
+searchBox.PlaceholderText = "Search egg name..."
+searchBox.PlaceholderColor3 = Color3.fromRGB(155, 160, 173)
+searchBox.ClearTextOnFocus = false
+searchBox.TextSize = 13
+
 local eggList = Instance.new("ScrollingFrame", frame)
 eggList.Size = UDim2.new(1, -20, 0, 130)
 eggList.Position = UDim2.fromOffset(10, 155)
@@ -181,11 +187,13 @@ local modeLabels = {
 
 local pickupControls = {toggle, bellsButton, iceButton, gemsButton, delayLabel, delayBox}
 local eggControls = {
-    {selectedLabel, 39}, {eggList, 69}, {refreshEggsButton, 204},
-    {eggDelayLabel, 238}, {eggDelayBox, 263}, {eggToggle, 297}
+    {selectedLabel, 39}, {searchBox, 69}, {eggList, 102},
+    {refreshEggsButton, 237}, {eggDelayLabel, 271},
+    {eggDelayBox, 296}, {eggToggle, 330}
 }
 
 local eggByKey = {}
+local eggRecords = {}
 local eggRows = {}
 local selectedKey = nil
 local selectedEggName = nil
@@ -304,6 +312,64 @@ local function updateSelectedEgg()
     end
 end
 
+local function renderEggRows()
+    local query = cleanName(searchBox.Text)
+    local records = {}
+    local signature = {query}
+    for _, record in ipairs(eggRecords) do
+        if query == "" or string.find(cleanName(record.name), query, 1, true) then
+            table.insert(records, record)
+            table.insert(signature, record.key .. ":" .. record.source)
+        end
+    end
+    local fingerprint = table.concat(signature, "|")
+    if fingerprint ~= lastListSignature then
+        lastListSignature = fingerprint
+        for _, row in pairs(eggRows) do row:Destroy() end
+        eggRows = {}
+        local empty = eggList:FindFirstChild("Empty")
+        if empty then empty:Destroy() end
+
+        for i, record in ipairs(records) do
+            local row = Instance.new("TextButton", eggList)
+            row.Name = "EggOption"
+            row.Size = UDim2.new(1, -10, 0, 29)
+            row.Position = UDim2.fromOffset(4, (i-1)*33+4)
+            row.BackgroundColor3 = dark
+            row.TextColor3 = Color3.new(1,1,1)
+            row.TextSize = 12
+            row.Font = Enum.Font.GothamMedium
+            row.Text = record.label
+            Instance.new("UICorner", row)
+            eggRows[record.key] = row
+            local key = record.key
+            row.MouseButton1Click:Connect(function()
+                if selectedKey ~= key then
+                    selectedKey = key
+                    selectedEggName = record.name
+                    modeVersion = modeVersion + 1
+                end
+                updateSelectedEgg()
+            end)
+        end
+
+        if #records == 0 then
+            local emptyLabel = Instance.new("TextLabel", eggList)
+            emptyLabel.Name = "Empty"
+            emptyLabel.Size = UDim2.new(1, -12, 0, 54)
+            emptyLabel.Position = UDim2.fromOffset(6, 6)
+            emptyLabel.BackgroundTransparency = 1
+            emptyLabel.TextColor3 = Color3.new(1,1,1)
+            emptyLabel.TextSize = 12
+            emptyLabel.TextWrapped = true
+            emptyLabel.Text = query ~= "" and "No eggs match your search." or "No eligible eggs found."
+        end
+        eggList.CanvasSize = UDim2.fromOffset(0, math.max(60, #records * 33 + 8))
+        eggList.CanvasPosition = Vector2.zero
+    end
+    updateSelectedEgg()
+end
+
 local function refreshEggs()
     local records = {}
     local counts = {}
@@ -395,7 +461,6 @@ local function refreshEggs()
         return a.key < b.key
     end)
 
-    local signature = {}
     for _, record in ipairs(records) do
         record.label = record.name
         if counts[record.name] > 1 then
@@ -406,57 +471,14 @@ local function refreshEggs()
         elseif record.source == "nearby" then
             record.label = record.label .. " [nearby]"
         end
-        table.insert(signature, record.key .. ":" .. record.source)
     end
     eggByKey = newMap
+    eggRecords = records
     refreshEggsButton.Text = string.format("REFRESH (%d live / %d saved)", liveCount, savedCount)
-    local fingerprint = table.concat(signature, "|")
-    if fingerprint ~= lastListSignature then
-        lastListSignature = fingerprint
-        for _, row in pairs(eggRows) do row:Destroy() end
-        eggRows = {}
-        local empty = eggList:FindFirstChild("Empty")
-        if empty then empty:Destroy() end
-
-        for i, record in ipairs(records) do
-            local row = Instance.new("TextButton", eggList)
-            row.Name = "EggOption"
-            row.Size = UDim2.new(1, -10, 0, 29)
-            row.Position = UDim2.fromOffset(4, (i-1)*33+4)
-            row.BackgroundColor3 = dark
-            row.TextColor3 = Color3.new(1,1,1)
-            row.TextSize = 12
-            row.Font = Enum.Font.GothamMedium
-            row.Text = record.label
-            Instance.new("UICorner", row)
-            eggRows[record.key] = row
-            local key = record.key
-            row.MouseButton1Click:Connect(function()
-                if selectedKey ~= key then
-                    selectedKey = key
-                    selectedEggName = record.name
-                    modeVersion = modeVersion + 1
-                end
-                updateSelectedEgg()
-            end)
-        end
-
-        if #records == 0 then
-            local emptyLabel = Instance.new("TextLabel", eggList)
-            emptyLabel.Name = "Empty"
-            emptyLabel.Size = UDim2.new(1, -12, 0, 54)
-            emptyLabel.Position = UDim2.fromOffset(6, 6)
-            emptyLabel.BackgroundTransparency = 1
-            emptyLabel.TextColor3 = Color3.new(1,1,1)
-            emptyLabel.TextSize = 12
-            emptyLabel.TextWrapped = true
-            emptyLabel.Text = "No eligible eggs found."
-        end
-        eggList.CanvasSize = UDim2.fromOffset(0, math.max(60, #records * 33 + 8))
-        eggList.CanvasPosition = Vector2.zero
-    end
-    updateSelectedEgg()
+    renderEggRows()
 end
+
+searchBox:GetPropertyChangedSignal("Text"):Connect(renderEggRows)
 
 local function updateHeaders()
     local pickupMode = mode and mode ~= "Eggs"
@@ -474,7 +496,7 @@ local function updateLayout()
         pair[1].Position = UDim2.fromOffset(10, eggY + pair[2])
         pair[1].Visible = eggsExpanded
     end
-    local statusY = eggY + (eggsExpanded and 337 or 40)
+    local statusY = eggY + (eggsExpanded and 370 or 40)
     status.Position = UDim2.fromOffset(10, statusY)
     frame.Size = UDim2.fromOffset(300, statusY + 40)
     updateHeaders()
@@ -566,7 +588,7 @@ local function waitInterruptible(duration, version)
             return
         end
 
-        task.wait(0.05)
+        task.wait(math.min(0.05, math.max(0, finish - os.clock())))
     end
 end
 
@@ -644,15 +666,30 @@ local lastEggVersion = -1
 local lastEggTeleport = -math.huge
 local lastEggRoot = nil
 local inputMethod = nil
+local confirmedEggVersion = nil
+local rateVersion = nil
+local tapWindowStart = 0
+local tapWindowCount = 0
+local tapRate = 0
 
 local function getEggDelay()
-    return math.max(0.1, tonumber(eggDelayBox.Text) or 0.1)
+    return math.max(0.001, tonumber(eggDelayBox.Text) or 0.1)
 end
 
-local function eggViewerReady(name, requireViewer)
+local function eggViewerReady(name, requireViewer, version)
     local label = getEggViewer()
-    if not label then return not requireViewer end
-    return isVisibleGui(label) and cleanName(label.Text) == cleanName(name)
+    if label and isVisibleGui(label) then
+        if cleanName(label.Text) == cleanName(name) then
+            confirmedEggVersion = version
+            return true
+        end
+        confirmedEggVersion = nil
+        return false
+    end
+    -- The game hides its egg panel while the hatch animation plays.
+    -- Continue sending E when still beside a verified live egg, or once
+    -- the saved egg's matching viewer has been confirmed for this visit.
+    return not requireViewer or confirmedEggVersion == version
 end
 
 local function liveEggRecord()
@@ -677,7 +714,7 @@ local function tapE()
             end)
             if down then
                 inputMethod = "virtual"
-                task.wait(0.03)
+                task.wait(0.001)
                 return pcall(function()
                     manager:SendKeyEvent(false, Enum.KeyCode.E, false, game)
                 end)
@@ -689,7 +726,7 @@ local function tapE()
         local down = pcall(keypress, 0x45)
         if down then
             inputMethod = "executor"
-            task.wait(0.03)
+            task.wait(0.001)
             return pcall(keyrelease, 0x45)
         end
     end
@@ -723,6 +760,7 @@ local function runEggMode(version)
     local needTeleport = lastEggVersion ~= version or root ~= lastEggRoot or distance > 8
 
     if needTeleport then
+        confirmedEggVersion = nil
         if lastEggVersion ~= version or os.clock() - lastEggTeleport >= 1 then
             status.Text = "Teleporting to " .. record.name
             lastEggTeleport = os.clock()
@@ -738,15 +776,21 @@ local function runEggMode(version)
     end
 
     -- Do not press E if the HUD is displaying a different egg.
-    if not eggViewerReady(record.name, record.source ~= "live") then
+    if not eggViewerReady(record.name, record.source ~= "live", version) then
         status.Text = "Waiting for " .. record.name .. " hatch UI..."
-        waitInterruptible(0.2, version)
+        waitInterruptible(0.05, version)
         return
     end
 
     -- Recheck the selected egg immediately before pressing the key.
     if not isActive(version) or not liveEggRecord() then return end
-    status.Text = "Auto hatching: " .. record.name
+    if rateVersion ~= version then
+        rateVersion = version
+        tapWindowStart = os.clock()
+        tapWindowCount = 0
+        tapRate = 0
+    end
+    status.Text = "Hatching: " .. record.name .. " | E/s: " .. string.format("%.0f", tapRate)
     local ok, err = tapE()
     if not ok then
         if isActive(version) then
@@ -756,6 +800,14 @@ local function runEggMode(version)
         end
         return
     end
+    tapWindowCount = tapWindowCount + 1
+    local elapsed = os.clock() - tapWindowStart
+    if elapsed >= 1 then
+        tapRate = tapWindowCount / elapsed
+        tapWindowStart = os.clock()
+        tapWindowCount = 0
+    end
+    -- Yield for the configured interval; actual cadence is frame-limited.
     waitInterruptible(getEggDelay(), version)
 end
 
