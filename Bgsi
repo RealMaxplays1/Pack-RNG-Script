@@ -188,7 +188,8 @@ local refreshEggsButton = create("TextButton", "REFRESH EGGS", 290, 30, headerCo
 local eggDelayLabel = create("TextLabel", "E press delay (seconds)", 324, 21, gray)
 local eggDelayBox = create("TextBox", "0.1", 349, 29, dark)
 eggDelayBox.ClearTextOnFocus = false
-local eggToggle = create("TextButton", "AUTO HATCH: OFF", 383, 35, red)
+local hideHatchButton = create("TextButton", "HIDE HATCH VISUALS: OFF", 383, 30, red)
+local eggToggle = create("TextButton", "AUTO HATCH: OFF", 418, 35, red)
 
 local status = create("TextLabel", "Status: Idle", 125, 30, gray)
 status.TextSize = 12
@@ -209,7 +210,7 @@ local pickupControls = {toggle, bellsButton, iceButton, gemsButton, delayLabel, 
 local eggControls = {
     {selectedLabel, 39}, {searchBox, 69}, {eggList, 102},
     {refreshEggsButton, 237}, {eggDelayLabel, 271},
-    {eggDelayBox, 296}, {eggToggle, 330}
+    {eggDelayBox, 296}, {hideHatchButton, 330}, {eggToggle, 365}
 }
 
 local eggByKey = {}
@@ -516,7 +517,7 @@ local function updateLayout()
         pair[1].Position = UDim2.fromOffset(10, eggY + pair[2])
         pair[1].Visible = eggsExpanded
     end
-    local statusY = eggY + (eggsExpanded and 370 or 40)
+    local statusY = eggY + (eggsExpanded and 405 or 40)
     status.Position = UDim2.fromOffset(10, statusY)
     frame.Size = UDim2.fromOffset(300, statusY + 40)
     updateHeaders()
@@ -577,6 +578,228 @@ eggToggle.MouseButton1Click:Connect(function()
     end
     setMode("Eggs")
 end)
+
+-- Optional local-only suppression of hatch reveal visuals.
+-- Do not disable ScreenGuis, change Visible/Enabled, destroy game objects,
+-- or modify the LootPoolViewer (the interaction HUD used by auto hatching).
+do
+    local hideActive = false
+    local tracked = {}
+    local matchedRoots = {}
+    local listeners = {}
+    local rootNames = {
+        hatch=true, hatching=true, hatched=true, hatchui=true, hatchgui=true,
+        hatchanimation=true, hatchanimations=true, hatchscreen=true,
+        hatchresult=true, hatchresults=true, hatchreveal=true,
+        hatchdisplay=true, hatchoverlay=true, hatchcontainer=true,
+        hatchcutscene=true, hatcheffects=true, hatchfx=true,
+        egghatch=true, egghatching=true, egghatchanimation=true,
+        eggopening=true, eggopen=true, openegg=true, openeggs=true,
+        egganimation=true, egganimations=true, eggreveal=true,
+        eggresults=true, eggoverlay=true, eggeffects=true,
+        petreveal=true, hatchingeggs=true
+    }
+    local protected = {
+        coordinatecycler=true, eggdiagnostic=true, lootpoolviewer=true,
+        inventory=true, shop=true, settings=true, keybinds=true,
+        currency=true, autohatch=true, chunker=true, worlds=true,
+        menu=true, menus=true, leaderboards=true
+    }
+
+    local function normalized(name)
+        return string.lower(name):gsub("[^%w]", ""):gsub("%d+$", "")
+    end
+
+    local function isProtected(name)
+        return protected[name] or string.find(name, "purchase", 1, true)
+            or string.find(name, "robux", 1, true)
+            or string.find(name, "confirm", 1, true)
+    end
+
+    local function isRoot(object, name)
+        if not (rootNames[name]
+            or name:find("hatchanimation", 1, true)
+            or name:find("eggopening", 1, true)
+            or name:find("hatchreveal", 1, true)) then return false end
+
+        return object:IsA("Frame") or object:IsA("CanvasGroup")
+            or object:IsA("ViewportFrame") or object:IsA("ImageLabel")
+            or object:IsA("ScreenGui") or object:IsA("Folder")
+            or object:IsA("Model") or object:IsA("BasePart")
+    end
+
+    local function hatchRoot(object)
+        local current = object
+        local candidate
+        while current and current ~= workspace and current ~= parent do
+            local name = normalized(current.Name)
+            if isProtected(name) then return nil end
+            if isRoot(current, name) then candidate = current end
+            current = current.Parent
+        end
+        return candidate
+    end
+
+    local function alreadyHidden(value, hidden)
+        if value == hidden then return true end
+        if typeof(value) == "NumberSequence" and typeof(hidden) == "NumberSequence" then
+            for _, point in ipairs(value.Keypoints) do
+                if point.Value ~= 1 or point.Envelope ~= 0 then return false end
+            end
+            return true
+        end
+        return false
+    end
+
+    local function concealProperty(object, property, hidden)
+        local props = tracked[object]
+        if props and props[property] then return end
+        local ok, original = pcall(function() return object[property] end)
+        if not ok then return end
+        props = props or {}
+        tracked[object] = props
+        local info = {original=original, hidden=hidden, writing=false}
+        props[property] = info
+
+        local function enforce()
+            if not hideActive or info.writing then return end
+            local success, current = pcall(function() return object[property] end)
+            if not success or alreadyHidden(current, hidden) then return end
+            -- Remember the game's latest value, including animation changes.
+            info.original = current
+            info.writing = true
+            pcall(function() object[property] = hidden end)
+            info.writing = false
+        end
+
+        local success, connection = pcall(function()
+            return object:GetPropertyChangedSignal(property):Connect(enforce)
+        end)
+        if success then info.connection = connection end
+        enforce()
+    end
+
+    local function concealObject(object)
+        if object:IsA("CanvasGroup") then
+            concealProperty(object, "GroupTransparency", 1)
+        end
+        if object:IsA("GuiObject") then
+            concealProperty(object, "BackgroundTransparency", 1)
+        end
+        if object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox") then
+            concealProperty(object, "TextTransparency", 1)
+            concealProperty(object, "TextStrokeTransparency", 1)
+        end
+        if object:IsA("ImageLabel") or object:IsA("ImageButton") or object:IsA("ViewportFrame") then
+            concealProperty(object, "ImageTransparency", 1)
+        end
+        if object:IsA("ScrollingFrame") then
+            concealProperty(object, "ScrollBarImageTransparency", 1)
+        end
+        if object:IsA("UIStroke") or object:IsA("Decal") or object:IsA("Texture") then
+            concealProperty(object, "Transparency", 1)
+        end
+        if object:IsA("BasePart") then
+            concealProperty(object, "LocalTransparencyModifier", 1)
+        end
+        if object:IsA("ParticleEmitter") or object:IsA("Beam") or object:IsA("Trail") then
+            concealProperty(object, "Transparency", NumberSequence.new(1))
+        end
+        if object:IsA("Highlight") then
+            concealProperty(object, "FillTransparency", 1)
+            concealProperty(object, "OutlineTransparency", 1)
+        end
+    end
+
+    local function inspect(object)
+        if not hideActive or not gui.Parent then return end
+        local root = hatchRoot(object)
+        if not root then return end
+        if not matchedRoots[root] then
+            matchedRoots[root] = true
+            print("[CoordinateCycler] Hiding hatch visual: " .. root:GetFullName())
+            if root == object then
+                concealObject(root)
+                for _, child in ipairs(root:GetDescendants()) do
+                    if hatchRoot(child) then concealObject(child) end
+                end
+                return
+            end
+        end
+        concealObject(object)
+    end
+
+    local function restoreObject(object, props)
+        for property, info in pairs(props) do
+            if info.connection then info.connection:Disconnect() end
+            pcall(function() object[property] = info.original end)
+        end
+    end
+
+    local function stopHiding()
+        hideActive = false
+        for _, connection in ipairs(listeners) do connection:Disconnect() end
+        listeners = {}
+        for object, props in pairs(tracked) do restoreObject(object, props) end
+        tracked = {}
+        matchedRoots = {}
+    end
+
+    local function startHiding()
+        hideActive = true
+        local function onAdded(object)
+            if hideActive then pcall(inspect, object) end
+        end
+        table.insert(listeners, parent.DescendantAdded:Connect(onAdded))
+        table.insert(listeners, workspace.DescendantAdded:Connect(onAdded))
+        -- Also catch existing HUD/visual containers and camera effects.
+        for _, object in ipairs(parent:GetDescendants()) do onAdded(object) end
+        for _, top in ipairs(workspace:GetChildren()) do
+            local name = normalized(top.Name)
+            if not isProtected(name) then
+                if rootNames[name] or top == workspace.CurrentCamera
+                    or name == "rendered" or name == "effects" or name == "vfx" then
+                    onAdded(top)
+                    for _, object in ipairs(top:GetDescendants()) do onAdded(object) end
+                end
+            end
+        end
+        if not next(matchedRoots) then
+            print("[CoordinateCycler] Hide Hatch Visuals enabled; watching for hatch effects.")
+        end
+    end
+
+    hideHatchButton.MouseButton1Click:Connect(function()
+        if hideActive then
+            stopHiding()
+        else
+            startHiding()
+        end
+        hideHatchButton.Text = "HIDE HATCH VISUALS: " .. (hideActive and "ON" or "OFF")
+        hideHatchButton.BackgroundColor3 = hideActive and green or red
+    end)
+
+    gui.Destroying:Connect(stopHiding)
+
+    -- Discard old animations that the game has removed, restoring any
+    -- visuals that were merely detached instead of destroyed.
+    task.spawn(function()
+        while gui.Parent do
+            if hideActive then
+                for object, props in pairs(tracked) do
+                    if not object.Parent or not hatchRoot(object) then
+                        restoreObject(object, props)
+                        tracked[object] = nil
+                    end
+                end
+                for root in pairs(matchedRoots) do
+                    if not root.Parent then matchedRoots[root] = nil end
+                end
+            end
+            task.wait(2)
+        end
+    end)
+end
 
 updateLayout()
 refreshEggs()
