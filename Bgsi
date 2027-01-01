@@ -1,7 +1,7 @@
 local Players = game:GetService("Players")
 local player = Players.LocalPlayer
 
-local positions = {
+local housePositions = {
     Vector3.new(-1192, 21, 3898),
     Vector3.new(-1175, 21, 3829),
     Vector3.new(-1135, 20, 3825),
@@ -24,6 +24,20 @@ local icePositions = {
     Vector3.new(-1181, 22, 6471),
     Vector3.new(-1138, 22, 6502),
     Vector3.new(-1132, 22, 6528)
+}
+
+local gemPositions = {
+    Vector3.new(2290, 3158, 857),
+    Vector3.new(2305, 3158, 839),
+    Vector3.new(2283, 3158, 819),
+    Vector3.new(2261, 3159, 829),
+    Vector3.new(2265, 3159, 857)
+}
+
+local routes = {
+    Houses = housePositions,
+    Ice = icePositions,
+    Gems = gemPositions
 }
 
 local parent = player:WaitForChild("PlayerGui")
@@ -61,8 +75,8 @@ gui.Destroying:Connect(function()
 end)
 
 local frame = Instance.new("Frame", gui)
-frame.Size = UDim2.fromOffset(280, 275)
-frame.Position = UDim2.new(0.5, -140, 0.5, -137)
+frame.Size = UDim2.fromOffset(280, 125)
+frame.Position = UDim2.new(0.5, -140, 0.5, -62)
 frame.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
 frame.Active = true
 frame.Draggable = true
@@ -87,44 +101,93 @@ local gray = Color3.fromRGB(35, 35, 42)
 
 create("TextLabel", "Coordinate Cycler", 5, 30, gray)
 
+-- Collapsible pickup settings. Collapsing only hides controls;
+-- the active pickup mode and its delay remain unchanged.
+local pickupsHeader = create(
+    "TextButton", "PICKUPS [+]", 45, 35,
+    Color3.fromRGB(55, 60, 75)
+)
+
 local toggle = create(
-    "TextButton", "COORDINATES: OFF", 45, 35, red
+    "TextButton", "HOUSES: OFF", 85, 35, red
 )
 
 local bellsButton = create(
-    "TextButton", "BELLS PICKUP: OFF", 85, 35, red
+    "TextButton", "BELLS PICKUP: OFF", 125, 35, red
 )
 
 local iceButton = create(
-    "TextButton", "ICE SHARDS: OFF", 125, 35, red
+    "TextButton", "ICE SHARDS: OFF", 165, 35, red
 )
 
-local status = create(
-    "TextLabel", "Status: Idle", 165, 30, gray
+local gemsButton = create(
+    "TextButton", "GEMS: OFF", 205, 35, red
 )
 
-create(
-    "TextLabel", "Teleport delay (seconds)", 200, 25, gray
+local delayLabel = create(
+    "TextLabel", "Teleport delay (seconds)", 245, 25, gray
 )
 
 local delayBox = create(
-    "TextBox", "2", 230, 32,
+    "TextBox", "2", 275, 32,
     Color3.fromRGB(45, 45, 52)
 )
 
 delayBox.ClearTextOnFocus = false
 
+local status = create(
+    "TextLabel", "Status: Idle", 85, 30, gray
+)
+
 local mode = nil
 local modeVersion = 0
+local expanded = false
 
 local indexes = {
-    Coordinates = 1,
-    Ice = 1
+    Houses = 1,
+    Ice = 1,
+    Gems = 1
 }
 
+local pickupControls = {
+    toggle,
+    bellsButton,
+    iceButton,
+    gemsButton,
+    delayLabel,
+    delayBox
+}
+
+local modeLabels = {
+    Houses = "Houses",
+    Bells = "Bells",
+    Ice = "Ice Shards",
+    Gems = "Gems"
+}
+
+local function updateHeader()
+    pickupsHeader.Text = "PICKUPS " .. (expanded and "[-]" or "[+]")
+        .. (mode and ("  |  " .. modeLabels[mode]) or "")
+end
+
+local function updateLayout()
+    for _, control in ipairs(pickupControls) do
+        control.Visible = expanded
+    end
+
+    status.Position = UDim2.fromOffset(10, expanded and 315 or 85)
+    frame.Size = UDim2.fromOffset(280, expanded and 355 or 125)
+    updateHeader()
+end
+
+pickupsHeader.MouseButton1Click:Connect(function()
+    expanded = not expanded
+    updateLayout()
+end)
+
 local function updateButtons()
-    toggle.Text = "COORDINATES: "
-        .. (mode == "Coordinates" and "ON" or "OFF")
+    toggle.Text = "HOUSES: "
+        .. (mode == "Houses" and "ON" or "OFF")
 
     bellsButton.Text = "BELLS PICKUP: "
         .. (mode == "Bells" and "ON" or "OFF")
@@ -132,15 +195,24 @@ local function updateButtons()
     iceButton.Text = "ICE SHARDS: "
         .. (mode == "Ice" and "ON" or "OFF")
 
+    gemsButton.Text = "GEMS: " .. (mode == "Gems" and "ON" or "OFF")
+
     toggle.BackgroundColor3 =
-        mode == "Coordinates" and green or red
+        mode == "Houses" and green or red
 
     bellsButton.BackgroundColor3 =
         mode == "Bells" and green or red
 
     iceButton.BackgroundColor3 =
         mode == "Ice" and green or red
+
+    gemsButton.BackgroundColor3 =
+        mode == "Gems" and green or red
+
+    updateHeader()
 end
+
+updateLayout()
 
 local function setMode(newMode)
     if mode == newMode then
@@ -149,12 +221,12 @@ local function setMode(newMode)
         mode = newMode
     end
 
-    modeVersion += 1
+    modeVersion = modeVersion + 1
     updateButtons()
 end
 
 toggle.MouseButton1Click:Connect(function()
-    setMode("Coordinates")
+    setMode("Houses")
 end)
 
 bellsButton.MouseButton1Click:Connect(function()
@@ -163,6 +235,10 @@ end)
 
 iceButton.MouseButton1Click:Connect(function()
     setMode("Ice")
+end)
+
+gemsButton.MouseButton1Click:Connect(function()
+    setMode("Gems")
 end)
 
 local function getDelay()
@@ -191,7 +267,7 @@ local function waitInterruptible(duration, version)
 end
 
 local function teleportTwice(position, version)
-    local attempts = mode == "Coordinates" and 2 or 1
+    local attempts = mode == "Houses" and 2 or 1
 
     for attempt = 1, attempts do
         if not isActive(version) then
@@ -263,16 +339,11 @@ task.spawn(function()
         local currentMode = mode
         local version = modeVersion
 
-        -- Coordinate and Ice Shard modes
-        if currentMode == "Coordinates" or currentMode == "Ice" then
-
-            local locations = currentMode == "Ice"
-                and icePositions or positions
-
+        -- Fixed-coordinate pickup routes (Houses, Ice Shards and Gems).
+        if currentMode and routes[currentMode] then
+            local locations = routes[currentMode]
             local index = indexes[currentMode]
-
-            local name = currentMode == "Ice"
-                and "Ice Shard" or "Location"
+            local name = modeLabels[currentMode]
 
             status.Text = name .. ": "
                 .. index .. "/" .. #locations
