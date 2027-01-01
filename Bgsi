@@ -34,7 +34,27 @@ local gemPositions = {
     Vector3.new(2265, 3159, 857)
 }
 
+local bellPositions = {
+    Vector3.new(-1887, 22, -4958),
+    Vector3.new(-1897, 22, -4981),
+    Vector3.new(-1891, 22, -5016),
+    Vector3.new(-1877, 22, -5033),
+    Vector3.new(-1854, 22, -5042),
+    Vector3.new(-1820, 22, -5038),
+    Vector3.new(-1802, 22, -5025),
+    Vector3.new(-1790, 22, -4998),
+    Vector3.new(-1796, 22, -4966),
+    Vector3.new(-1808, 22, -4948),
+    Vector3.new(-1836, 22, -4937),
+    Vector3.new(-1866, 22, -4942),
+    Vector3.new(-1857, 22, -4979),
+    Vector3.new(-1856, 22, -5001),
+    Vector3.new(-1837, 22, -5005),
+    Vector3.new(-1829, 22, -4980)
+}
+
 local routes = {
+    Bells = bellPositions,
     Houses = housePositions,
     Ice = icePositions,
     Gems = gemPositions
@@ -179,7 +199,7 @@ local modeVersion = 0
 local expanded = false
 local eggsExpanded = false
 
-local indexes = {Houses = 1, Ice = 1, Gems = 1}
+local indexes = {Houses = 1, Bells = 1, Ice = 1, Gems = 1}
 local modeLabels = {
     Houses = "Houses", Bells = "Bells", Ice = "Ice Shards",
     Gems = "Gems", Eggs = "Auto Eggs"
@@ -618,48 +638,6 @@ local function teleportTwice(position, version)
     return true
 end
 
-local function getPickups()
-    local wonderland = workspace:FindFirstChild("ChristmasWonderland")
-    local results = {}
-    local added = {}
-
-    if not wonderland then
-        return results
-    end
-
-    local function addPart(part)
-        if part and not added[part] then
-            added[part] = true
-            table.insert(results, part)
-        end
-    end
-
-    local function addPickup(object)
-        if object:IsA("BasePart") then
-            addPart(object)
-
-        elseif object:IsA("Model") then
-            addPart(
-                object.PrimaryPart
-                or object:FindFirstChildWhichIsA("BasePart", true)
-            )
-
-        elseif object:IsA("Folder") then
-            for _, child in ipairs(object:GetChildren()) do
-                addPickup(child)
-            end
-        end
-    end
-
-    for _, object in ipairs(wonderland:GetDescendants()) do
-        if object.Name == "Pickups" then
-            addPickup(object)
-        end
-    end
-
-    return results
-end
-
 -- Egg interaction uses the game's ordinary E key path.
 local UserInputService = game:GetService("UserInputService")
 local lastEggVersion = -1
@@ -819,7 +797,7 @@ task.spawn(function()
         if currentMode == "Eggs" then
             runEggMode(version)
 
-        -- Fixed-coordinate pickup routes (Houses, Ice Shards and Gems).
+        -- Fixed-coordinate pickup routes (Houses, Bells, Ice Shards and Gems).
         elseif currentMode and routes[currentMode] then
             local locations = routes[currentMode]
             local index = indexes[currentMode]
@@ -838,36 +816,6 @@ task.spawn(function()
                 waitInterruptible(getDelay(), version)
             else
                 task.wait(0.1)
-            end
-
-        -- Bells Pickup mode
-        elseif currentMode == "Bells" then
-            local pickups = getPickups()
-
-            if #pickups == 0 then
-                status.Text = "Waiting for bells..."
-                task.wait(0.5)
-            else
-                for i, pickup in ipairs(pickups) do
-                    if not isActive(version) then
-                        break
-                    end
-
-                    if pickup:IsDescendantOf(workspace) then
-                        status.Text = "Bell: "
-                            .. i .. "/" .. #pickups
-
-                        teleportTwice(
-                            pickup.Position,
-                            version
-                        )
-
-                        waitInterruptible(
-                            getDelay(),
-                            version
-                        )
-                    end
-                end
             end
 
         else
