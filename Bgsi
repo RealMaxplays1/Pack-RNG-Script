@@ -75,8 +75,9 @@ gui.Destroying:Connect(function()
 end)
 
 local frame = Instance.new("Frame", gui)
-frame.Size = UDim2.fromOffset(280, 125)
-frame.Position = UDim2.new(0.5, -140, 0.5, -62)
+frame.Size = UDim2.fromOffset(300, 165)
+frame.AnchorPoint = Vector2.new(0.5, 0.5)
+frame.Position = UDim2.fromScale(0.5, 0.5)
 frame.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
 frame.Active = true
 frame.Draggable = true
@@ -98,121 +99,245 @@ end
 local green = Color3.fromRGB(40, 160, 85)
 local red = Color3.fromRGB(190, 55, 55)
 local gray = Color3.fromRGB(35, 35, 42)
+local headerColor = Color3.fromRGB(55, 60, 75)
+local dark = Color3.fromRGB(45, 45, 52)
+local selectedColor = Color3.fromRGB(58, 105, 170)
 
 create("TextLabel", "Coordinate Cycler", 5, 30, gray)
 
--- Collapsible pickup settings. Collapsing only hides controls;
--- the active pickup mode and its delay remain unchanged.
-local pickupsHeader = create(
-    "TextButton", "PICKUPS [+]", 45, 35,
-    Color3.fromRGB(55, 60, 75)
-)
-
-local toggle = create(
-    "TextButton", "HOUSES: OFF", 85, 35, red
-)
-
-local bellsButton = create(
-    "TextButton", "BELLS PICKUP: OFF", 125, 35, red
-)
-
-local iceButton = create(
-    "TextButton", "ICE SHARDS: OFF", 165, 35, red
-)
-
-local gemsButton = create(
-    "TextButton", "GEMS: OFF", 205, 35, red
-)
-
-local delayLabel = create(
-    "TextLabel", "Teleport delay (seconds)", 245, 25, gray
-)
-
-local delayBox = create(
-    "TextBox", "2", 275, 32,
-    Color3.fromRGB(45, 45, 52)
-)
-
+local pickupsHeader = create("TextButton", "PICKUPS [+]", 45, 35, headerColor)
+local toggle = create("TextButton", "HOUSES: OFF", 85, 35, red)
+local bellsButton = create("TextButton", "BELLS PICKUP: OFF", 125, 35, red)
+local iceButton = create("TextButton", "ICE SHARDS: OFF", 165, 35, red)
+local gemsButton = create("TextButton", "GEMS: OFF", 205, 35, red)
+local delayLabel = create("TextLabel", "Teleport delay (seconds)", 245, 25, gray)
+local delayBox = create("TextBox", "2", 275, 32, dark)
 delayBox.ClearTextOnFocus = false
 
-local status = create(
-    "TextLabel", "Status: Idle", 85, 30, gray
-)
+local eggsHeader = create("TextButton", "AUTO EGGS [+]", 85, 35, headerColor)
+local selectedLabel = create("TextLabel", "Select an unlocked egg", 125, 26, gray)
+selectedLabel.TextSize = 12
+
+local eggList = Instance.new("ScrollingFrame", frame)
+eggList.Size = UDim2.new(1, -20, 0, 130)
+eggList.Position = UDim2.fromOffset(10, 155)
+eggList.BackgroundColor3 = Color3.fromRGB(19, 20, 26)
+eggList.BorderSizePixel = 0
+eggList.CanvasSize = UDim2.fromOffset(0, 0)
+eggList.ScrollBarThickness = 6
+Instance.new("UICorner", eggList)
+
+local refreshEggsButton = create("TextButton", "REFRESH EGGS", 290, 30, headerColor)
+local eggDelayLabel = create("TextLabel", "E press delay (seconds)", 324, 21, gray)
+local eggDelayBox = create("TextBox", "0.1", 349, 29, dark)
+eggDelayBox.ClearTextOnFocus = false
+local eggToggle = create("TextButton", "AUTO HATCH: OFF", 383, 35, red)
+
+local status = create("TextLabel", "Status: Idle", 125, 30, gray)
+status.TextSize = 12
+status.TextWrapped = true
 
 local mode = nil
 local modeVersion = 0
 local expanded = false
+local eggsExpanded = false
 
-local indexes = {
-    Houses = 1,
-    Ice = 1,
-    Gems = 1
-}
-
-local pickupControls = {
-    toggle,
-    bellsButton,
-    iceButton,
-    gemsButton,
-    delayLabel,
-    delayBox
-}
-
+local indexes = {Houses = 1, Ice = 1, Gems = 1}
 local modeLabels = {
-    Houses = "Houses",
-    Bells = "Bells",
-    Ice = "Ice Shards",
-    Gems = "Gems"
+    Houses = "Houses", Bells = "Bells", Ice = "Ice Shards",
+    Gems = "Gems", Eggs = "Auto Eggs"
 }
 
-local function updateHeader()
+local pickupControls = {toggle, bellsButton, iceButton, gemsButton, delayLabel, delayBox}
+local eggControls = {
+    {selectedLabel, 39}, {eggList, 69}, {refreshEggsButton, 204},
+    {eggDelayLabel, 238}, {eggDelayBox, 263}, {eggToggle, 297}
+}
+
+local eggByKey = {}
+local eggRows = {}
+local selectedKey = nil
+local selectedEggName = nil
+local lastListSignature = nil
+
+local function getChunker()
+    local rendered = workspace:FindFirstChild("Rendered")
+    return rendered and rendered:FindFirstChild("Chunker")
+end
+
+local function isUnlockedEgg(object)
+    if not object or not (object:IsA("Model") or object:IsA("BasePart")) then
+        return false
+    end
+    if not string.lower(object.Name):match("egg$") then return false end
+
+    local value = object:GetAttribute("Unlocked")
+    if value == nil then
+        local flag = object:FindFirstChild("Unlocked")
+        if flag and (flag:IsA("BoolValue") or flag:IsA("StringValue")) then
+            value = flag.Value
+        end
+    end
+    return value == true or value == "true"
+end
+
+local function eggPosition(object)
+    if object:IsA("BasePart") then return object.Position end
+    if object:IsA("Model") and object:FindFirstChildWhichIsA("BasePart", true) then
+        return object:GetPivot().Position
+    end
+end
+
+local function updateSelectedEgg()
+    local record = selectedKey and eggByKey[selectedKey]
+    if record then
+        selectedLabel.Text = "Selected: " .. record.label
+    elseif selectedEggName then
+        selectedLabel.Text = selectedEggName .. " (not loaded)"
+    else
+        selectedLabel.Text = "Select an unlocked egg"
+    end
+    for key, row in pairs(eggRows) do
+        row.BackgroundColor3 = key == selectedKey and selectedColor or dark
+    end
+end
+
+local function refreshEggs()
+    local folder = getChunker()
+    local records = {}
+    local counts = {}
+    local newMap = {}
+    if folder then
+        for _, object in ipairs(folder:GetChildren()) do
+            if isUnlockedEgg(object) then
+                local pos = eggPosition(object)
+                if pos then
+                    local key = object.Name .. string.format("@%.0f,%.0f,%.0f", pos.X, pos.Y, pos.Z)
+                    if not newMap[key] then
+                        local record = {key=key, name=object.Name, object=object, pos=pos}
+                        newMap[key] = record
+                        table.insert(records, record)
+                        counts[record.name] = (counts[record.name] or 0) + 1
+                    end
+                end
+            end
+        end
+    end
+    table.sort(records, function(a,b)
+        if a.name ~= b.name then return a.name < b.name end
+        return a.key < b.key
+    end)
+
+    local signature = {}
+    for _, record in ipairs(records) do
+        record.label = record.name
+        if counts[record.name] > 1 then
+            record.label = string.format("%s (%.0f, %.0f)", record.name, record.pos.X, record.pos.Z)
+        end
+        table.insert(signature, record.key)
+    end
+    eggByKey = newMap
+    refreshEggsButton.Text = "REFRESH EGGS (" .. #records .. ")"
+    local fingerprint = table.concat(signature, "|")
+    if fingerprint ~= lastListSignature then
+        lastListSignature = fingerprint
+        for _, row in pairs(eggRows) do row:Destroy() end
+        eggRows = {}
+        local empty = eggList:FindFirstChild("Empty")
+        if empty then empty:Destroy() end
+
+        for i, record in ipairs(records) do
+            local row = Instance.new("TextButton", eggList)
+            row.Name = "EggOption"
+            row.Size = UDim2.new(1, -10, 0, 29)
+            row.Position = UDim2.fromOffset(4, (i-1)*33+4)
+            row.BackgroundColor3 = dark
+            row.TextColor3 = Color3.new(1,1,1)
+            row.TextSize = 12
+            row.Font = Enum.Font.GothamMedium
+            row.Text = record.label
+            Instance.new("UICorner", row)
+            eggRows[record.key] = row
+            local key = record.key
+            row.MouseButton1Click:Connect(function()
+                if selectedKey ~= key then
+                    selectedKey = key
+                    selectedEggName = record.name
+                    -- Cancel any current hatch loop before selecting another egg.
+                    modeVersion = modeVersion + 1
+                end
+                updateSelectedEgg()
+            end)
+        end
+
+        if #records == 0 then
+            local emptyLabel = Instance.new("TextLabel", eggList)
+            emptyLabel.Name = "Empty"
+            emptyLabel.Size = UDim2.new(1, -12, 0, 54)
+            emptyLabel.Position = UDim2.fromOffset(6, 6)
+            emptyLabel.BackgroundTransparency = 1
+            emptyLabel.TextColor3 = Color3.new(1,1,1)
+            emptyLabel.TextSize = 12
+            emptyLabel.TextWrapped = true
+            emptyLabel.Text = "No unlocked eggs loaded. Visit an egg area and refresh."
+        end
+        eggList.CanvasSize = UDim2.fromOffset(0, math.max(60, #records * 33 + 8))
+        eggList.CanvasPosition = Vector2.zero
+    end
+    updateSelectedEgg()
+end
+
+local function updateHeaders()
+    local pickupMode = mode and mode ~= "Eggs"
     pickupsHeader.Text = "PICKUPS " .. (expanded and "[-]" or "[+]")
-        .. (mode and ("  |  " .. modeLabels[mode]) or "")
+        .. (pickupMode and ("  |  " .. modeLabels[mode]) or "")
+    eggsHeader.Text = "AUTO EGGS " .. (eggsExpanded and "[-]" or "[+]")
+        .. (mode == "Eggs" and "  |  ON" or "")
 end
 
 local function updateLayout()
-    for _, control in ipairs(pickupControls) do
-        control.Visible = expanded
+    for _, control in ipairs(pickupControls) do control.Visible = expanded end
+    local eggY = expanded and 315 or 85
+    eggsHeader.Position = UDim2.fromOffset(10, eggY)
+    for _, pair in ipairs(eggControls) do
+        pair[1].Position = UDim2.fromOffset(10, eggY + pair[2])
+        pair[1].Visible = eggsExpanded
     end
-
-    status.Position = UDim2.fromOffset(10, expanded and 315 or 85)
-    frame.Size = UDim2.fromOffset(280, expanded and 355 or 125)
-    updateHeader()
+    local statusY = eggY + (eggsExpanded and 337 or 40)
+    status.Position = UDim2.fromOffset(10, statusY)
+    frame.Size = UDim2.fromOffset(300, statusY + 40)
+    updateHeaders()
 end
 
 pickupsHeader.MouseButton1Click:Connect(function()
     expanded = not expanded
+    if expanded then eggsExpanded = false end
+    updateLayout()
+end)
+
+eggsHeader.MouseButton1Click:Connect(function()
+    eggsExpanded = not eggsExpanded
+    if eggsExpanded then
+        expanded = false
+        refreshEggs()
+    end
     updateLayout()
 end)
 
 local function updateButtons()
-    toggle.Text = "HOUSES: "
-        .. (mode == "Houses" and "ON" or "OFF")
-
-    bellsButton.Text = "BELLS PICKUP: "
-        .. (mode == "Bells" and "ON" or "OFF")
-
-    iceButton.Text = "ICE SHARDS: "
-        .. (mode == "Ice" and "ON" or "OFF")
-
+    toggle.Text = "HOUSES: " .. (mode == "Houses" and "ON" or "OFF")
+    bellsButton.Text = "BELLS PICKUP: " .. (mode == "Bells" and "ON" or "OFF")
+    iceButton.Text = "ICE SHARDS: " .. (mode == "Ice" and "ON" or "OFF")
     gemsButton.Text = "GEMS: " .. (mode == "Gems" and "ON" or "OFF")
+    eggToggle.Text = "AUTO HATCH: " .. (mode == "Eggs" and "ON" or "OFF")
 
-    toggle.BackgroundColor3 =
-        mode == "Houses" and green or red
-
-    bellsButton.BackgroundColor3 =
-        mode == "Bells" and green or red
-
-    iceButton.BackgroundColor3 =
-        mode == "Ice" and green or red
-
-    gemsButton.BackgroundColor3 =
-        mode == "Gems" and green or red
-
-    updateHeader()
+    toggle.BackgroundColor3 = mode == "Houses" and green or red
+    bellsButton.BackgroundColor3 = mode == "Bells" and green or red
+    iceButton.BackgroundColor3 = mode == "Ice" and green or red
+    gemsButton.BackgroundColor3 = mode == "Gems" and green or red
+    eggToggle.BackgroundColor3 = mode == "Eggs" and green or red
+    updateHeaders()
 end
-
-updateLayout()
 
 local function setMode(newMode)
     if mode == newMode then
@@ -220,25 +345,33 @@ local function setMode(newMode)
     else
         mode = newMode
     end
-
     modeVersion = modeVersion + 1
     updateButtons()
 end
 
-toggle.MouseButton1Click:Connect(function()
-    setMode("Houses")
+toggle.MouseButton1Click:Connect(function() setMode("Houses") end)
+bellsButton.MouseButton1Click:Connect(function() setMode("Bells") end)
+iceButton.MouseButton1Click:Connect(function() setMode("Ice") end)
+gemsButton.MouseButton1Click:Connect(function() setMode("Gems") end)
+refreshEggsButton.MouseButton1Click:Connect(refreshEggs)
+eggToggle.MouseButton1Click:Connect(function()
+    if mode ~= "Eggs" then
+        refreshEggs()
+        if not (selectedKey and eggByKey[selectedKey]) then
+            selectedLabel.Text = "Select an unlocked egg first"
+            return
+        end
+    end
+    setMode("Eggs")
 end)
 
-bellsButton.MouseButton1Click:Connect(function()
-    setMode("Bells")
-end)
-
-iceButton.MouseButton1Click:Connect(function()
-    setMode("Ice")
-end)
-
-gemsButton.MouseButton1Click:Connect(function()
-    setMode("Gems")
+updateLayout()
+refreshEggs()
+task.spawn(function()
+    while gui.Parent do
+        if eggsExpanded or mode == "Eggs" then refreshEggs() end
+        task.wait(2)
+    end
 end)
 
 local function getDelay()
@@ -334,13 +467,155 @@ local function getPickups()
     return results
 end
 
+-- Egg interaction uses the game's ordinary E key path.
+local UserInputService = game:GetService("UserInputService")
+local lastEggVersion = -1
+local lastEggTeleport = -math.huge
+local lastEggRoot = nil
+local inputMethod = nil
+
+local function getEggDelay()
+    return math.max(0.1, tonumber(eggDelayBox.Text) or 0.1)
+end
+
+local function isVisibleGui(object)
+    local current = object
+    while current and current ~= parent do
+        if current:IsA("GuiObject") and not current.Visible then return false end
+        if current:IsA("LayerCollector") and not current.Enabled then return false end
+        current = current.Parent
+    end
+    return true
+end
+
+local function cleanName(name)
+    return string.lower((tostring(name):gsub("<[^>]->", ""):match("^%s*(.-)%s*$") or ""))
+end
+
+local function eggViewerReady(name)
+    -- This exact HUD path was found in the user's diagnostic.
+    local screen = parent:FindFirstChild("ScreenGui")
+    local hud = screen and screen:FindFirstChild("HUD")
+    local viewer = hud and hud:FindFirstChild("LootPoolViewer")
+    local label = viewer and viewer:FindFirstChild("Label")
+    if not label or not (label:IsA("TextLabel") or label:IsA("TextButton")) then
+        return true -- No known viewer; rely on proximity to the unlocked egg.
+    end
+    return isVisibleGui(label) and cleanName(label.Text) == cleanName(name)
+end
+
+local function liveEggRecord()
+    local record = selectedKey and eggByKey[selectedKey]
+    local folder = getChunker()
+    if not record or not folder or record.object.Parent ~= folder
+        or not isUnlockedEgg(record.object) then
+        return nil
+    end
+    return record
+end
+
+local function tapE()
+    -- Always release a key that was successfully pressed, even if a mode changes.
+    if inputMethod ~= "executor" then
+        local ok, manager = pcall(function() return game:GetService("VirtualInputManager") end)
+        if ok and manager then
+            local down = pcall(function()
+                manager:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+            end)
+            if down then
+                inputMethod = "virtual"
+                task.wait(0.03)
+                return pcall(function()
+                    manager:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+                end)
+            end
+        end
+    end
+
+    if type(keypress) == "function" and type(keyrelease) == "function" then
+        local down = pcall(keypress, 0x45)
+        if down then
+            inputMethod = "executor"
+            task.wait(0.03)
+            return pcall(keyrelease, 0x45)
+        end
+    end
+    return false, "Simulated E input is unavailable"
+end
+
+local function runEggMode(version)
+    local record = liveEggRecord()
+    if not record then
+        status.Text = "Waiting for selected egg to load..."
+        waitInterruptible(0.5, version)
+        return
+    end
+
+    local root = getRoot()
+    local pos = eggPosition(record.object)
+    if not root or not pos then
+        status.Text = "Waiting for character/egg..."
+        waitInterruptible(0.3, version)
+        return
+    end
+
+    if UserInputService:GetFocusedTextBox() then
+        status.Text = "Hatch paused while typing"
+        waitInterruptible(0.2, version)
+        return
+    end
+
+    local target = pos + Vector3.new(0, 3, 0)
+    local distance = (root.Position - target).Magnitude
+    local needTeleport = lastEggVersion ~= version or root ~= lastEggRoot or distance > 8
+
+    if needTeleport then
+        if lastEggVersion ~= version or os.clock() - lastEggTeleport >= 1 then
+            status.Text = "Teleporting to " .. record.name
+            lastEggTeleport = os.clock()
+            if teleportTwice(target, version) then
+                lastEggVersion = version
+                lastEggRoot = root
+            end
+            waitInterruptible(0.45, version)
+        else
+            waitInterruptible(0.2, version)
+        end
+        return
+    end
+
+    -- Do not press E if the HUD is displaying a different egg.
+    if not eggViewerReady(record.name) then
+        status.Text = "Waiting for " .. record.name .. " hatch UI..."
+        waitInterruptible(0.2, version)
+        return
+    end
+
+    -- Recheck the selected egg immediately before pressing the key.
+    if not isActive(version) or not liveEggRecord() then return end
+    status.Text = "Auto hatching: " .. record.name
+    local ok, err = tapE()
+    if not ok then
+        if isActive(version) then
+            setMode("Eggs")
+            selectedLabel.Text = "E input unavailable; check executor"
+            warn("[CoordinateCycler] " .. tostring(err))
+        end
+        return
+    end
+    waitInterruptible(getEggDelay(), version)
+end
+
 task.spawn(function()
     while gui.Parent do
         local currentMode = mode
         local version = modeVersion
 
+        if currentMode == "Eggs" then
+            runEggMode(version)
+
         -- Fixed-coordinate pickup routes (Houses, Ice Shards and Gems).
-        if currentMode and routes[currentMode] then
+        elseif currentMode and routes[currentMode] then
             local locations = routes[currentMode]
             local index = indexes[currentMode]
             local name = modeLabels[currentMode]
