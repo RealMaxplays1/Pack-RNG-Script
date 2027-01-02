@@ -17,8 +17,10 @@ local housePositions = {
 
 local icePositions = {
     Vector3.new(-1144, 22, 6532),
+    Vector3.new(-1139, 22, 6576),
     Vector3.new(-1162, 22, 6570),
     Vector3.new(-1206, 22, 6564),
+    Vector3.new(-1232, 22, 6583),
     Vector3.new(-1227, 22, 6526),
     Vector3.new(-1212, 22, 6494),
     Vector3.new(-1181, 22, 6471),
@@ -190,6 +192,14 @@ local eggDelayBox = create("TextBox", "0.1", 349, 29, dark)
 eggDelayBox.ClearTextOnFocus = false
 local hideHatchButton = create("TextButton", "HIDE HATCH VISUALS: OFF", 383, 30, red)
 local eggToggle = create("TextButton", "AUTO HATCH: OFF", 418, 35, red)
+local statsHeader = create("TextButton", "HATCH STATS [+]  |  0 eggs", 457, 32, headerColor)
+statsHeader.TextSize = 13
+local statsBody = create("TextLabel", "", 493, 102, gray)
+statsBody.TextSize = 13
+statsBody.TextWrapped = true
+local statsReset = create("TextButton", "RESET HATCH STATS", 599, 30, dark)
+statsReset.TextSize = 12
+local statsExpanded = false
 
 local status = create("TextLabel", "Status: Idle", 125, 30, gray)
 status.TextSize = 12
@@ -517,7 +527,13 @@ local function updateLayout()
         pair[1].Position = UDim2.fromOffset(10, eggY + pair[2])
         pair[1].Visible = eggsExpanded
     end
-    local statusY = eggY + (eggsExpanded and 405 or 40)
+    statsHeader.Position = UDim2.fromOffset(10, eggY + 405)
+    statsHeader.Visible = eggsExpanded
+    statsBody.Position = UDim2.fromOffset(10, eggY + 441)
+    statsReset.Position = UDim2.fromOffset(10, eggY + 547)
+    statsBody.Visible = eggsExpanded and statsExpanded
+    statsReset.Visible = eggsExpanded and statsExpanded
+    local statusY = eggY + (eggsExpanded and (statsExpanded and 581 or 441) or 40)
     status.Position = UDim2.fromOffset(10, statusY)
     frame.Size = UDim2.fromOffset(300, statusY + 40)
     updateHeaders()
@@ -945,6 +961,364 @@ do
         end
     end)
 end
+
+-- Session counters read the game's actual hatch-result cards. They do
+-- not count E presses, stand models, or the aggregated "Last" widget.
+do
+    local totals, sessionName, generation = {}, nil, 0
+    local watched = {}
+    local frames = {}
+    local connections = {}
+    local byName, byIcon = {}, {}
+    local diagnosticSamples = {}
+    local diagnosticCount = 0
+
+    local tiers = {
+        legendary="Legendary", secret="Secret", celestial="Celestial",
+        infinity="Infinity", common="Other", uncommon="Other", rare="Other",
+        epic="Other"
+    }
+
+    local function rarity(value)
+        if type(value) ~= "string" then return nil end
+        local name = cleanName(value):gsub("[%s!%[%]%(%)]+", "")
+        name = name:gsub("^rarity:", ""):gsub("rarity$", "")
+        return tiers[name]
+    end
+
+    local function formatCount(n)
+        local reversed = tostring(n or 0):reverse():gsub("(%d%d%d)", "%1,")
+        return (reversed:reverse():gsub("^,", ""))
+    end
+
+    local function refreshStatsText()
+        statsHeader.Text = "HATCH STATS " .. (statsExpanded and "[-]" or "[+]")
+            .. "  |  " .. formatCount(totals.Eggs) .. " eggs"
+        statsBody.Text = (sessionName or "Waiting for first hatch")
+            .. "\nEggs hatched: " .. formatCount(totals.Eggs)
+            .. "\nLegendary: " .. formatCount(totals.Legendary)
+            .. "     Secret: " .. formatCount(totals.Secret)
+            .. "\nCelestial: " .. formatCount(totals.Celestial)
+            .. "     Infinity: " .. formatCount(totals.Infinity)
+            .. "\nUnidentified rarity: " .. formatCount(totals.Unknown)
+    end
+
+    local function reset(name)
+        generation = generation + 1
+        sessionName = name
+        totals = {Eggs=0, Legendary=0, Secret=0, Celestial=0, Infinity=0, Other=0, Unknown=0}
+        refreshStatsText()
+    end
+
+    local function currentEgg()
+        local label = getEggViewer()
+        -- The label remains populated even while the egg HUD is hidden.
+        local text = label and tostring(label.Text):gsub("<[^>]->", ""):match("^%s*(.-)%s*$")
+        if text and cleanName(text):match("egg$") then return text end
+        return selectedEggName or sessionName or "Unknown egg"
+    end
+
+    local function normalizedPet(value)
+        if type(value) ~= "string" then return nil end
+        local name = cleanName(value)
+        return name ~= "" and name or nil
+    end
+
+    local function iconId(value)
+        if type(value) == "number" then return tostring(value) end
+        if type(value) ~= "string" then return nil end
+        return value:match("^rbxassetid://(%d+)$")
+            or value:match("^%d+$") or value:match("[?&]id=(%d+)")
+    end
+
+    local function index(map, key, tier)
+        if not key then return end
+        if map[key] == nil then map[key] = tier
+        elseif map[key] ~= tier then map[key] = false end -- ambiguous
+    end
+
+    -- Optional read-only catalog lookup. Only explicitly named pet data
+    -- modules are tried; unknown rarity IDs are never guessed.
+    local function indexCatalog(data)
+        local visited, budget, count = {}, 30000, 0
+        local function walk(record, key, depth)
+            if type(record) ~= "table" or visited[record] or depth > 7 or budget <= 0 then return end
+            visited[record] = true
+            budget = budget - 1
+            local tier = rarity(rawget(record,"Rarity") or rawget(record,"rarity")
+                or rawget(record,"Tier") or rawget(record,"tier"))
+            if tier then
+                local name = normalizedPet(rawget(record,"Name") or rawget(record,"name")
+                    or rawget(record,"PetName")) or normalizedPet(key)
+                if name then
+                    index(byName, name, tier)
+                    count = count + 1
+                    local function icons(value, depthLeft)
+                        if type(value) == "table" and depthLeft > 0 then
+                            for _, v in pairs(value) do icons(v, depthLeft-1) end
+                        else
+                            index(byIcon, iconId(value), tier)
+                        end
+                    end
+                    for _, field in ipairs({"Image","Images","Icon","Icons","ImageId","IconId",
+                        "ImageID","IconID","image","icon","Texture","Textures"}) do
+                        icons(rawget(record,field), 2)
+                    end
+                end
+            end
+            for k, v in pairs(record) do
+                if type(v) == "table" then walk(v, k, depth+1) end
+                if budget <= 0 then break end
+            end
+        end
+        walk(data, nil, 0)
+        return count
+    end
+
+    local function petTier(name)
+        name = normalizedPet(name)
+        if not name then return nil end
+        if byName[name] ~= nil then return byName[name] or nil end
+        -- Variants share the base pet's rarity. Exact names take priority.
+        for _, variant in ipairs({"golden","shiny","rainbow","mythic"}) do
+            name = name:gsub("^" .. variant .. "%s+", ""):gsub("%s+" .. variant .. "$", "")
+        end
+        return byName[name] or nil
+    end
+
+    local function visibleWithin(object, root)
+        while object and object ~= root do
+            if object:IsA("GuiObject") and not object.Visible then return false end
+            object = object.Parent
+        end
+        return object == root
+    end
+
+    local function infer(card)
+        local explicit, names, icons = {}, {}, {}
+        local function add(set, value)
+            if value then set[value] = true end
+        end
+        local function unique(set)
+            local first = next(set)
+            if first and not next(set, first) then return first end
+        end
+        local function scan(object)
+            if not visibleWithin(object, card) then return end
+            for key, value in pairs(object:GetAttributes()) do
+                local k = string.lower(key)
+                if k == "rarity" or k == "petrarity" or k == "tier" then
+                    add(explicit, rarity(value))
+                elseif k == "pet" or k == "petname" or k == "name" then
+                    add(names, petTier(value))
+                end
+            end
+            if object:IsA("StringValue") then
+                local k = cleanName(object.Name)
+                if k == "rarity" or k == "petrarity" or k == "tier" then
+                    add(explicit, rarity(object.Value))
+                elseif k == "pet" or k == "petname" then add(names, petTier(object.Value)) end
+            end
+            if object:IsA("TextLabel") or object:IsA("TextButton") then
+                local text = object.Text
+                local key = cleanName(object.Name)
+                if key ~= "petname" and key ~= "name" then
+                    add(explicit, rarity(text))
+                end
+                add(names, petTier(text))
+            end
+            if object ~= card then add(names, petTier(object.Name)) end
+            if object:IsA("ImageLabel") or object:IsA("ImageButton") then
+                local id = iconId(object.Image)
+                if id then add(icons, byIcon[id]) end
+            end
+        end
+        scan(card)
+        for _, object in ipairs(card:GetDescendants()) do scan(object) end
+        if next(explicit) then return unique(explicit) end
+        if next(names) then return unique(names) end
+        return unique(icons)
+    end
+
+    local function logUnknown(card)
+        if diagnosticCount >= 8 or not gui.Parent then return end
+        local fields = {}
+        local function sample(object)
+            if #fields >= 16 then return end
+            for key, value in pairs(object:GetAttributes()) do
+                if #fields >= 16 then break end
+                if key:lower():find("rarity", 1, true) or key:lower():find("pet", 1, true)
+                    or key:lower() == "tier" then
+                    table.insert(fields, object.Name .. "." .. key .. "=" .. tostring(value):sub(1,70))
+                end
+            end
+            if object:IsA("TextLabel") or object:IsA("TextButton") then
+                table.insert(fields, object.Name .. "=" .. tostring(object.Text):sub(1,70))
+            elseif object:IsA("ImageLabel") or object:IsA("ImageButton") then
+                if object.Image ~= "" then table.insert(fields, object.Name .. "=" .. object.Image:sub(1,70)) end
+            end
+        end
+        sample(card)
+        for _, object in ipairs(card:GetDescendants()) do sample(object) end
+        local signature = table.concat(fields," | ")
+        if signature == "" then signature = "(no pet text, attributes or icons exposed)" end
+        if not diagnosticSamples[signature] then
+            diagnosticSamples[signature] = true
+            diagnosticCount = diagnosticCount + 1
+            print("[HatchStats] Unidentified result: " .. signature)
+        end
+    end
+
+    local function resolve(card, info)
+        if not gui.Parent or info.generation ~= generation or info.tier then return end
+        local tier = infer(card)
+        if tier then
+            info.tier = tier
+            totals.Unknown = math.max(0, totals.Unknown - 1)
+            totals[tier] = (totals[tier] or 0) + 1
+            refreshStatsText()
+        end
+    end
+
+    local function isCard(card)
+        local hatch = card.Parent
+        local screen = hatch and hatch.Parent
+        return card.Name == "Template" and card:IsA("GuiObject")
+            and hatch and hatch.Name == "Hatching" and hatch:IsA("GuiObject")
+            and screen and screen.Name == "ScreenGui" and screen.Parent == parent
+    end
+
+    local function tryCount(card, info)
+        if not gui.Parent or info.counted or not isCard(card)
+            or not card.Visible or not card.Parent.Visible then return end
+        info.counted = true
+        local name = info.eggName or currentEgg()
+        -- Opening a different egg begins a new session. Pausing and
+        -- resuming the same egg does not clear totals.
+        if not sessionName then reset(name)
+        elseif cleanName(sessionName) ~= cleanName(name) then
+            -- A late reveal from a prior egg must not reset a new session.
+            if cleanName(currentEgg()) ~= cleanName(name) then return end
+            reset(name)
+        end
+        info.generation = generation
+        totals.Eggs = totals.Eggs + 1
+        totals.Unknown = totals.Unknown + 1
+        resolve(card, info)
+        refreshStatsText()
+        -- The game may populate text/metadata a few frames after visibility.
+        for _, delay in ipairs({0.07,0.2,0.45}) do
+            task.delay(delay, function()
+                if not gui.Parent or info.generation ~= generation or info.tier then return end
+                if card.Parent then
+                    resolve(card, info)
+                    if delay == 0.45 and not info.tier then logUnknown(card) end
+                end
+            end)
+        end
+    end
+
+    local function watchCard(card)
+        if watched[card] or not isCard(card) then return end
+        local info = {eggName=currentEgg(), counted=false}
+        watched[card] = info
+        info.connection = card:GetPropertyChangedSignal("Visible"):Connect(function()
+            tryCount(card, info)
+            if info.counted and card.Visible then resolve(card, info) end
+        end)
+        tryCount(card, info)
+    end
+
+    local function watchFrame(hatch, existing)
+        if frames[hatch] or not hatch:IsA("GuiObject") then return end
+        frames[hatch] = hatch:GetPropertyChangedSignal("Visible"):Connect(function()
+            if hatch.Visible then
+                for _, card in ipairs(hatch:GetChildren()) do
+                    local info = watched[card]
+                    if info then tryCount(card, info) end
+                end
+            end
+        end)
+        for _, child in ipairs(hatch:GetChildren()) do
+            if isCard(child) then
+                if existing then
+                    -- Existing cards belong to the previous hatch, not our session.
+                    watched[child] = {counted=true}
+                else watchCard(child) end
+            end
+        end
+    end
+
+    reset(nil)
+    local screen = parent:FindFirstChild("ScreenGui")
+    local initial = screen and screen:FindFirstChild("Hatching")
+    if initial then watchFrame(initial, true) end
+    table.insert(connections, parent.DescendantAdded:Connect(function(object)
+        if not gui.Parent then return end
+        if isCard(object) then
+            watchFrame(object.Parent, false)
+            watchCard(object)
+        elseif object.Name == "Hatching" and object.Parent and object.Parent.Name == "ScreenGui"
+            and object.Parent.Parent == parent then
+            watchFrame(object, false)
+        end
+    end))
+    table.insert(connections, parent.DescendantRemoving:Connect(function(object)
+        local info = watched[object]
+        if info then
+            if info.counted and not info.tier and info.generation == generation then
+                resolve(object, info)
+                if not info.tier then logUnknown(object) end
+            end
+            if info.connection then info.connection:Disconnect() end
+            watched[object] = nil
+        end
+        if frames[object] then frames[object]:Disconnect(); frames[object] = nil end
+    end))
+    statsHeader.MouseButton1Click:Connect(function()
+        statsExpanded = not statsExpanded
+        refreshStatsText()
+        updateLayout()
+    end)
+    statsReset.MouseButton1Click:Connect(function()
+        reset(sessionName)
+    end)
+    gui.Destroying:Connect(function()
+        for _, c in ipairs(connections) do c:Disconnect() end
+        for _, info in pairs(watched) do if info.connection then info.connection:Disconnect() end end
+        for _, c in pairs(frames) do c:Disconnect() end
+    end)
+
+    task.spawn(function()
+        local replicated = game:GetService("ReplicatedStorage")
+        local shared = replicated:FindFirstChild("Shared")
+        if not shared then return end
+        local candidates = {}
+        for _, folderName in ipairs({"Data","Config","Configs","Definitions"}) do
+            local folder = shared:FindFirstChild(folderName)
+            if folder then
+                for _, name in ipairs({"Pets","PetData","PetDefinitions","PetConfig"}) do
+                    local module = folder:FindFirstChild(name)
+                    if module and module:IsA("ModuleScript") then table.insert(candidates,module) end
+                end
+            end
+        end
+        local loaded = 0
+        for _, module in ipairs(candidates) do
+            if not gui.Parent then return end
+            local ok, data = pcall(require, module)
+            if ok and type(data) == "table" then
+                local success, n = pcall(indexCatalog, data)
+                if success then loaded = loaded + n end
+            end
+        end
+        print("[HatchStats] Pet definitions indexed: " .. tostring(loaded))
+        for card, info in pairs(watched) do
+            if info.counted then resolve(card, info) end
+        end
+    end)
+end
+
 
 updateLayout()
 refreshEggs()
