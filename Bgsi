@@ -25,7 +25,8 @@ local icePositions = {
     Vector3.new(-1212, 22, 6494),
     Vector3.new(-1181, 22, 6471),
     Vector3.new(-1138, 22, 6502),
-    Vector3.new(-1132, 22, 6528)
+    Vector3.new(-1132, 22, 6528),
+    Vector3.new(-1183, 22, 6520)
 }
 
 local gemPositions = {
